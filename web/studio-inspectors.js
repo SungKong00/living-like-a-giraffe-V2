@@ -12,6 +12,7 @@ import {
   FileList,
   IconButton,
   Menu,
+  OrderedList,
   NumberInput,
   PanelHeader,
   PanelSection,
@@ -1008,21 +1009,40 @@ function claySection(editor) {
 
 // ---- 캐릭터 ----
 const STILL = '__still'
-// Motions that move `model` (any model when omitted), plus 정지. A value no
-// longer in the library stays listed so the field never shows the wrong clip.
+const clipName = (value) => value.split('/').slice(1).join('/')
+// Motion files that move `model` (any model when omitted). Files uploaded
+// under the same name are numbered so their clips can be told apart.
+function motionFiles(editor, model) {
+  const seen = new Map()
+  return editor.characterLibrary.motions
+    .map((m) => {
+      const n = (seen.get(m.name) ?? 0) + 1
+      seen.set(m.name, n)
+      return { ...m, label: n > 1 ? m.name + ' (' + n + ')' : m.name }
+    })
+    .filter((m) => !model || m.matched[model])
+}
+// Clips that move `model`, grouped by file. A closed select shows no group,
+// so a clip name found in several files also carries its file's name. A
+// value no longer in the library stays listed so the field never shows the
+// wrong clip.
 function motionOptions(editor, current, model) {
-  const options = [{ value: STILL, label: '정지' }]
-  for (const m of editor.characterLibrary.motions)
-    if (!model || m.matched[model])
-      for (const clip of m.clips)
-        options.push({
-          value: m.id + '/' + clip.name,
-          label: m.name + ' · ' + clip.name,
-        })
+  const files = motionFiles(editor, model)
+  const count = new Map()
+  for (const m of files)
+    for (const clip of m.clips)
+      count.set(clip.name, (count.get(clip.name) ?? 0) + 1)
+  const options = files.flatMap((m) =>
+    m.clips.map((clip) => ({
+      value: m.id + '/' + clip.name,
+      label: clip.name + (count.get(clip.name) > 1 ? ' · ' + m.label : ''),
+      group: m.label,
+    })),
+  )
   if (current && !options.some((o) => o.value === current))
-    options.push({
+    options.unshift({
       value: current,
-      label: '맞지 않는 동작 · ' + current.split('/').slice(1).join('/'),
+      label: '맞지 않는 동작 · ' + clipName(current),
     })
   return options
 }
@@ -1030,80 +1050,31 @@ const clipsOf = (motion) => (motion == null ? [] : [motion].flat())
 // One clip is stored as a string, several as a list, none as null (still).
 const motionOf = (list) =>
   list.length === 0 ? null : list.length === 1 ? list[0] : list
-const clipLabel = (editor, value) => {
-  const [file, ...rest] = value.split('/')
-  const m = editor.characterLibrary.motions.find((x) => x.id === file)
-  return (m ? m.name + ' · ' : '맞지 않는 동작 · ') + rest.join('/')
-}
 const MOTION_LIMIT = 8
 
 /**
- * Rows for a motion value and its play order: the first clip, the clips that
- * follow it, a picker to add one, and 차례대로/무작위 when there are several.
+ * Rows for a motion value and its play order: 차례대로/무작위 when there
+ * are several clips, then the clips as one list. Every clip can be swapped,
+ * moved, duplicated or removed in place; an empty list is 정지.
  * `override(key, subject)` gives a row's override badge; `prefix` names the
- * controls ('기본' in the world panel, '캐릭터' in a character).
+ * controls ('기본' in the world panel, '캐릭터' in a character, 'n번 지점' on
+ * a route stop, which always plays in order).
  */
 function motionRows(editor, o) {
   const list = clipsOf(o.motion)
-  const options = (current) => motionOptions(editor, current, o.model)
-  const rows = [
-    PropertyRow({
-      label: o.prefix === '기본' ? '기본 동작' : '동작',
-      override: o.override?.('motion', '동작'),
-      stack: list.length > 1,
-      children: [
-        Select({
-          label: o.prefix + ' 동작',
-          key: o.key + '-motion',
-          size: 'sm',
-          value: list[0] ?? STILL,
-          // An inherited value says where it comes from, so "정지" is not
-          // mistaken for this character's own choice.
-          options: options(list[0]).map((x) =>
-            o.inherited && x.value === (list[0] ?? STILL)
-              ? { ...x, label: x.label + ' · 월드 기본' }
-              : x,
-          ),
-          onChange: (v) =>
-            o.onMotion(v === STILL ? null : motionOf([v, ...list.slice(1)])),
-        }),
-        list.length > 1 &&
-          FileList({
-            label: o.prefix + ' 이어서 재생할 동작',
-            items: list.slice(1).map((value, i) => ({
-              icon: 'motion',
-              name: clipLabel(editor, value),
-              detail: i + 2 + '번째',
-              key: o.key + '-next-' + i,
-              removeLabel: clipLabel(editor, value) + ' 빼기',
-              onRemove: () =>
-                o.onMotion(motionOf(list.filter((_, k) => k !== i + 1))),
-            })),
-          }),
-      ].filter(Boolean),
-    }),
-  ]
-  if (list.length && list.length < MOTION_LIMIT)
-    rows.push(
-      PropertyRow({
-        label: '이어서',
-        children: [
-          Select({
-            label: o.prefix + ' 이어서 재생할 동작 추가',
-            key: o.key + '-add',
-            size: 'sm',
-            value: '',
-            options: [
-              { value: '', label: '동작 추가…' },
-              ...options().filter((x) => x.value !== STILL),
-            ],
-            onChange: (v) => v && o.onMotion([...list, v]),
-          }),
-        ],
-      }),
-    )
-  if (list.length > 1 && o.onOrder)
-    rows.push(
+  const choices = motionOptions(editor, null, o.model)
+  const sections = () => {
+    const groups = new Map()
+    for (const x of choices) {
+      if (!groups.has(x.group)) groups.set(x.group, [])
+      groups.get(x.group).push({ label: clipName(x.value), value: x.value })
+    }
+    return [...groups].map(([heading, items]) => ({ heading, items }))
+  }
+  const random = list.length > 1 && o.order === 'random'
+  return [
+    list.length > 1 &&
+      o.onOrder &&
       PropertyRow({
         label: '순서',
         override: o.override?.('order', '순서'),
@@ -1121,8 +1092,41 @@ function motionRows(editor, o) {
           }),
         ],
       }),
-    )
-  return rows
+    PropertyRow({
+      label: o.prefix === '기본' ? '기본 동작' : '동작',
+      override: o.override?.('motion', '동작'),
+      stack: true,
+      children: [
+        OrderedList({
+          label: o.prefix + ' 동작 목록',
+          key: o.key + '-motions',
+          marker: random ? 'shuffle' : 'number',
+          limit: MOTION_LIMIT,
+          empty: o.inherited
+            ? '월드 기본을 따라 정지 자세로 서 있습니다.'
+            : '동작이 없어 정지 자세로 서 있습니다.',
+          items: list.map((value, i) => ({
+            value,
+            control: Select({
+              label: o.prefix + ' ' + (i + 1) + '번째 동작',
+              key: o.key + '-motion-' + i,
+              size: 'sm',
+              value,
+              options: motionOptions(editor, value, o.model),
+              onChange: (v) =>
+                o.onMotion(motionOf(list.map((x, k) => (k === i ? v : x)))),
+            }),
+          })),
+          onChange: (next) => o.onMotion(motionOf(next)),
+          add: {
+            label: '동작 추가',
+            empty: '이 모델에 맞는 동작이 없습니다.',
+            sections,
+          },
+        }),
+      ],
+    }),
+  ].filter(Boolean)
 }
 const fileSize = (bytes) =>
   bytes < 1048576
@@ -1446,7 +1450,7 @@ function stopSummary(editor, stop) {
   const parts = ['멈추기']
   if (clips.length)
     parts.push(
-      clipLabel(editor, clips[0]).split(' · ').at(-1) +
+      clipName(clips[0]) +
         (clips.length > 1 ? ' 외 ' + (clips.length - 1) : '') +
         ((stop.repeat ?? 1) > 1 ? ' ×' + stop.repeat : ''),
     )
@@ -1610,9 +1614,7 @@ function routeSection(c, editor, modelId) {
   const playing = editor.view.routePlay
   const speed = route.speed ?? info?.speed ?? routeDefaults.speed
   const slides = info?.ready && (info.pace < 0.5 || info.pace > 2)
-  const walks = motionOptions(editor, route.walk, modelId).filter(
-    (o) => o.value !== STILL,
-  )
+  const walks = motionOptions(editor, route.walk, modelId)
   return PanelSection({
     title: '경로',
     meta:
@@ -1709,9 +1711,10 @@ function routeSection(c, editor, modelId) {
             key: 'route-idle',
             size: 'sm',
             value: route.idle ?? STILL,
-            options: motionOptions(editor, route.idle, modelId).map((o) =>
-              o.value === STILL ? { ...o, label: '정지 자세' } : o,
-            ),
+            options: [
+              { value: STILL, label: '정지 자세' },
+              ...motionOptions(editor, route.idle, modelId),
+            ],
             onChange: (v) =>
               editor.setRoute(c.id, { idle: v === STILL ? undefined : v }),
           }),
@@ -1890,42 +1893,6 @@ function characterInspector(c, editor) {
           ],
         }),
     routeSection(c, editor, modelId),
-    PanelSection({
-      title: '동작',
-      meta:
-        c.motion === undefined && c.speed === undefined && c.order === undefined
-          ? '월드 따름'
-          : '이 캐릭터만 따로',
-      children: [
-        ...motionRows(editor, {
-          prefix: '캐릭터',
-          key: 'character',
-          model: modelId,
-          motion: effective.motion,
-          order: effective.order,
-          override: inherit,
-          onMotion: (motion) => set({ motion }),
-          onOrder: (order) => set({ order }),
-        }),
-        PropertyRow({
-          label: '속도',
-          override: inherit('speed', '속도'),
-          children: [
-            Slider({
-              label: '캐릭터 동작 속도',
-              key: 'character-speed',
-              min: 0.1,
-              max: 3,
-              step: 0.05,
-              value: effective.speed,
-              format: (v) => '×' + v.toFixed(2),
-              onInput: (speed) => preview({ speed }),
-              onCommit: (speed) => set({ speed }),
-            }),
-          ],
-        }),
-      ],
-    }),
     PanelSection({
       title: '배치',
       children: [
