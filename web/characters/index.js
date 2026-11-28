@@ -1,7 +1,8 @@
 import { characterAssets } from './assets.js'
 import { characterCast, characterModel, characterMotion } from './cast.js'
 import { screenPolicy } from './policy.js'
-import { STAND_IN_HEIGHT, characterView } from './view.js'
+import { characterView } from './view.js'
+import { characterHeight } from '../../shared/character-body.mjs'
 
 // Characters in a scene, assembled from what each part owns (ADR 0006):
 // `assets` reads and keeps the library's files, `cast` holds what every
@@ -79,10 +80,16 @@ export function characterLayer(
           c,
           m,
           characterMotion(layout, c),
-          (m?.height ?? STAND_IN_HEIGHT) * c.scale,
+          characterHeight(c, m),
         )
       }
     },
+    /**
+     * How tall character `c` stands in the scene, in metres, with the model
+     * the library gives it (the stand-in's height while there is none).
+     */
+    height: (c) =>
+      characterHeight(c, assets.info(characterModel(assets.library, c))),
     /** The node that carries a character's placement, or undefined. */
     root: (id) => cast.get(id)?.root,
     /**

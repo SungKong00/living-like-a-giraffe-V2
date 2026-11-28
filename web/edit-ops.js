@@ -260,18 +260,23 @@ const rebase = (c, by) => {
     at: i ? [round(p.at[0] - by[0]), round(p.at[1] - by[1])] : [0, 0],
   }))
 }
+// A route's `path` is worked out from the room by refreshRoutePaths
+// (shared/route-terrain.mjs) and nothing else writes it.
 /** Gives a character a route; null or fewer than two points removes it. */
 export function setRoute(layout, id, route) {
   const c = find(layout, 'characters', id)
   if (!c) return
   if (!route || route.points.length < 2) return void delete c.route
+  const { path, ...given } = route
   c.route = {
-    ...route,
-    points: route.points.map((p, i) => (i ? p : { ...p, at: [0, 0] })),
+    ...given,
+    points: given.points.map((p, i) => (i ? p : { ...p, at: [0, 0] })),
   }
 }
 /** Changes fields of a route; an undefined value removes the field. */
 export function patchRoute(layout, id, values) {
+  if ('path' in values)
+    throw Error('경로 계산은 편집 명령으로 바꿀 수 없습니다.')
   const route = find(layout, 'characters', id)?.route
   if (!route) return
   for (const [key, value] of Object.entries(values))

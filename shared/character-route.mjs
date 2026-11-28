@@ -12,6 +12,8 @@ export const routeLimits = Object.freeze({
   speed: { min: 0.2, max: 3 },
   repeat: { min: 1, max: 5 },
   wait: { min: 0, max: 60 },
+  // Corners a computed path may add, on one leg and on the whole route.
+  corners: { leg: 48, route: 256 },
 })
 export const routeDefaults = Object.freeze({ mode: 'loop', speed: 0.8 })
 
@@ -71,18 +73,95 @@ export const turnBetween = (a, b) => {
   return d === 0 ? 180 : d - 180
 }
 
+// Corners of passed points are rounded this much at 100% size.
+const CORNER = 0.6
+
+/** A short, stable fingerprint of `text` (FNV-1a, hex). */
+export function fingerprint(text) {
+  let h = 2166136261
+  for (let i = 0; i < text.length; i++) {
+    h ^= text.charCodeAt(i)
+    h = Math.imul(h, 16777619)
+  }
+  return (h >>> 0).toString(16).padStart(8, '0')
+}
+
+/**
+ * The legs of `route` as `[from, to]` point indices, in the order its
+ * computed path stores them: point to point and, going round, back from the
+ * last to the first. There and back walks the same legs home in reverse.
+ */
+export function routeLegs(route) {
+  const count = route.points.length
+  const legs = []
+  for (let i = 0; i < count - 1; i++) legs.push([i, i + 1])
+  if (route.mode !== 'pingpong') legs.push([count - 1, 0])
+  return legs
+}
+
+/**
+ * The fingerprint of what a computed path follows: the points' places and
+ * the way round. A path made for other points no longer fits the route.
+ */
+export const routeShape = (route) =>
+  'h' +
+  fingerprint(
+    JSON.stringify([
+      route.mode ?? routeDefaults.mode,
+      route.points.map((p) => p.at),
+    ]),
+  )
+
+/** The route's computed path when it was made for these points, else null. */
+export function routePath(route) {
+  const path = route.path
+  if (!path) return null
+  if (path.shape !== routeShape(route)) return null
+  if (path.legs.length !== routeLegs(route).length) return null
+  if (path.y.length !== route.points.length) return null
+  return path
+}
+
+// The places walked in order, one lap: each point, then the corners of the
+// computed path on the leg it leaves on. `leg` is that leg's index.
+function routeStations(route) {
+  const { points } = route
+  const path = routePath(route)
+  const legs = routeLegs(route)
+  const walked = legs.map((_, leg) => ({ leg, back: false }))
+  if (route.mode === 'pingpong')
+    for (let leg = legs.length - 1; leg >= 0; leg--)
+      walked.push({ leg, back: true })
+  const stations = []
+  for (const { leg, back } of walked) {
+    const a = legs[leg][back ? 1 : 0]
+    stations.push({
+      at: points[a].at,
+      y: path?.y[a] ?? 0,
+      stop: points[a].stop ?? null,
+      leg,
+    })
+    const corners = path?.legs[leg] ?? []
+    for (const [x, y, z] of back ? [...corners].reverse() : corners)
+      stations.push({ at: [x, z], y, stop: null, leg })
+  }
+  return stations
+}
+
 /**
  * The timetable of `route`. `duration(clip)` gives a clip's length in
- * seconds (0 or undefined when it cannot play). `radius` rounds the corners
- * of passed points, `forward` is the yaw a model faces when it walks toward
- * +Z, `turnRate` is degrees a second, `blend` the seconds a change of
- * clip takes and `walkRate` how fast the walk clip plays for the speed.
+ * seconds (0 or undefined when it cannot play). `scale` is the character's
+ * size, which sets how wide passed corners are rounded, `forward` is the yaw
+ * a model faces when it walks toward +Z, `turnRate` is degrees a second,
+ * `blend` the seconds a change of clip takes and `walkRate` how fast the walk
+ * clip plays for the speed. A computed path made for these points adds its
+ * corners and floor heights; any other path is ignored.
  */
 export function routeTimeline(
   route,
   {
     duration = () => 0,
-    radius = 0.6,
+    scale = 1,
     forward = 0,
     turnRate = 180,
     blend = 0.3,
@@ -90,24 +169,14 @@ export function routeTimeline(
   } = {},
 ) {
   const points = route.points
-  const count = points.length
-  const order = [...points.keys()]
-  // There and back visits the inner points again on the way home.
-  if (route.mode === 'pingpong' && count > 2)
-    for (let i = count - 2; i > 0; i--) order.push(i)
-  const stations = order.map((index, i) => {
-    const at = points[index].at
-    const to = points[order[(i + 1) % order.length]].at
-    const dx = to[0] - at[0]
-    const dz = to[1] - at[1]
-    return {
-      index,
-      at,
-      stop: points[index].stop ?? null,
-      dx,
-      dz,
-      length: Math.hypot(dx, dz),
-    }
+  const radius = CORNER * scale
+  const stations = routeStations(route)
+  const m = stations.length
+  stations.forEach((s, i) => {
+    const to = stations[(i + 1) % m]
+    s.dx = to.at[0] - s.at[0]
+    s.dz = to.at[1] - s.at[1]
+    s.length = Math.hypot(s.dx, s.dz)
   })
   const walkable = stations.filter((s) => s.length > 1e-6)
   const speed = route.speed ?? routeDefaults.speed
@@ -116,11 +185,12 @@ export function routeTimeline(
       duration: 0,
       walk: 0,
       rate: walkRate,
+      speed,
       segments: [],
       origin: points[0].at,
+      height: stations[0]?.y ?? 0,
     }
   // A leg of no length borrows the heading of the next one that moves.
-  const m = stations.length
   for (let i = m - 1, pass = 0; pass < 2 * m; i = (i - 1 + m) % m, pass++) {
     const s = stations[i]
     s.heading =
@@ -142,6 +212,11 @@ export function routeTimeline(
     s.round = Math.min(radius * half, 0.45 * before.length, 0.45 * s.length)
     s.radius = s.round / half
   }
+  // The floor height `d` metres along the leg that leaves station `s`.
+  const heightAlong = (s, d) => {
+    const next = stations[(stations.indexOf(s) + 1) % m]
+    return s.length > 1e-6 ? s.y + ((next.y - s.y) * d) / s.length : s.y
+  }
 
   const segments = []
   let time = 0
@@ -154,14 +229,16 @@ export function routeTimeline(
     if (segment.pace) walked += segment.duration * segment.pace
     segments.push(segment)
   }
-  const turn = (at, from, to) => {
+  const turn = (s, from, to) => {
     const by = turnBetween(from, to)
     if (Math.abs(by) < 0.5 || Math.abs(Math.abs(by) - 360) < 0.5) return
     push({
       kind: 'turn',
       clip: route.walk,
       pace: 0.5,
-      at,
+      at: s.at,
+      y: s.y,
+      leg: s.leg,
       from,
       by,
       duration: Math.abs(by) / turnRate,
@@ -169,6 +246,7 @@ export function routeTimeline(
   }
   for (let i = 0; i < m; i++) {
     const s = stations[i]
+    const before = stations[(i - 1 + m) % m]
     const next = stations[(i + 1) % m]
     if (s.round > 0) {
       // Leave the point's corner: an arc from the leg before onto this one.
@@ -181,17 +259,22 @@ export function routeTimeline(
         kind: 'arc',
         clip: route.walk,
         pace: 1,
+        leg: s.leg,
         origin,
         radius: s.radius,
         from: s.arrive,
         by: s.turn,
         forward,
+        y: [
+          heightAlong(before, before.length - s.round),
+          heightAlong(s, s.round),
+        ],
         duration: (s.radius * Math.abs(s.turn)) / deg / speed,
       })
     } else if (s.stop) {
       const face = s.stop.face ?? 'next'
       const facing = face === 'next' ? s.heading : face
-      turn(s.at, s.arrive, facing)
+      turn(s, s.arrive, facing)
       const clips = list(s.stop.motion)
       for (let n = 0; n < (s.stop.repeat ?? 1); n++)
         for (const clip of clips)
@@ -199,6 +282,8 @@ export function routeTimeline(
             kind: 'act',
             clip,
             at: s.at,
+            y: s.y,
+            leg: s.leg,
             yaw: facing,
             duration: duration(clip) || 0,
           })
@@ -206,11 +291,13 @@ export function routeTimeline(
         kind: 'wait',
         clip: route.idle ?? null,
         at: s.at,
+        y: s.y,
+        leg: s.leg,
         yaw: facing,
         duration: s.stop.wait ?? 0,
       })
-      turn(s.at, facing, s.heading)
-    } else turn(s.at, s.arrive, s.heading)
+      turn(s, facing, s.heading)
+    } else turn(s, s.arrive, s.heading)
     const length = s.length - s.round - next.round
     const h = s.heading / deg - forward / deg
     const from = [
@@ -221,10 +308,12 @@ export function routeTimeline(
       kind: 'line',
       clip: route.walk,
       pace: 1,
+      leg: s.leg,
       from,
       dir: [Math.sin(h), Math.cos(h)],
       yaw: s.heading,
       speed,
+      y: [heightAlong(s, s.round), heightAlong(s, s.length - next.round)],
       duration: length / speed,
     })
   }
@@ -241,8 +330,10 @@ export function routeTimeline(
     duration: time,
     walk: walked,
     rate: walkRate,
+    speed,
     segments,
     origin: points[0].at,
+    height: stations[0].y,
   }
 }
 
@@ -262,8 +353,9 @@ const layer = (timeline, segment, into, lap, weight) => ({
 })
 
 /**
- * Where the character is at time `t` (seconds, any size): `x`·`z` in the
- * room, `yaw` in degrees and `layers`, the clips to blend as
+ * Where the character is at time `t` (seconds, any size): `x`·`z` from its
+ * place, `y` the floor height from its place, `leg` the leg it is on, `yaw`
+ * in degrees and `layers`, the clips to blend as
  * `{ clip, time, weight, loop }` (two while one fades into the next). A null
  * clip is the rest pose. Walking clips read a clock that keeps running from
  * lap to lap so their steps never jump.
@@ -273,6 +365,7 @@ export function routeAt(timeline, t) {
   if (!segments.length || !(duration > 0))
     return {
       x: timeline.origin[0],
+      y: timeline.height ?? 0,
       z: timeline.origin[1],
       yaw: null,
       layers: [],
@@ -290,6 +383,7 @@ export function routeAt(timeline, t) {
   const into = Math.min(Math.max(at - s.start, 0), s.duration)
   const f = into / s.duration
   let x, z, yaw
+  const y = Array.isArray(s.y) ? s.y[0] + (s.y[1] - s.y[0]) * f : s.y
   if (s.kind === 'line') {
     x = s.from[0] + s.dir[0] * s.speed * into
     z = s.from[1] + s.dir[1] * s.speed * into
@@ -313,7 +407,30 @@ export function routeAt(timeline, t) {
     // The segment before the first one ended on the lap before.
     layers.unshift(layer(timeline, b, b.duration, lo ? lap : lap - 1, 1 - w))
   }
-  return { x, z, yaw, layers, kind: s.kind }
+  return { x, y, z, yaw, layers, kind: s.kind, leg: s.leg }
+}
+
+/**
+ * The line the character walks in one lap, sampled at most `spacing` metres
+ * apart along every straight and rounded stretch: `{ x, y, z, leg }` from
+ * its place. Standing, turning and stopping add no samples.
+ */
+export function routeLine(timeline, spacing = 0.25) {
+  const samples = []
+  for (const s of timeline.segments) {
+    if (s.kind !== 'line' && s.kind !== 'arc') continue
+    const steps = Math.max(
+      1,
+      Math.ceil((s.duration * timeline.speed) / spacing),
+    )
+    for (let i = 0; i <= steps; i++) {
+      const at = routeAt(timeline, s.start + (s.duration * i) / steps)
+      const last = samples.at(-1)
+      if (last && Math.hypot(last.x - at.x, last.z - at.z) < 1e-4) continue
+      samples.push({ x: at.x, y: at.y, z: at.z, leg: s.leg })
+    }
+  }
+  return samples
 }
 
 /**

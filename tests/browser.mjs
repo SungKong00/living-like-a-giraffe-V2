@@ -2,6 +2,7 @@ import { checkVersionHistory } from './version-history-browser.mjs'
 import {
   checkCharacterRoute,
   checkPublishedRoute,
+  checkRouteTerrain,
 } from './character-route-browser.mjs'
 import { checkLightHandles, turnLightHandle } from './light-handles.mjs'
 import {
@@ -252,6 +253,7 @@ try {
   await expectWorld()
   await saved()
   await checkCharacterRoute(page, origin)
+  await checkRouteTerrain(page, origin, tree)
   await tree('월드').click()
   await checkLightHandles(page, origin, 'Large_softbox', true)
   await tree('Large_softbox').click()

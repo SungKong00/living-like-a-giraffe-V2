@@ -1,8 +1,15 @@
-import { routeAt, routeTimeline } from '../shared/character-route.mjs'
+import {
+  routeLine,
+  routePath,
+  routeTimeline,
+} from '../shared/character-route.mjs'
 import { Color3 } from '@babylonjs/core/Maths/math.color'
 import { Vector3 } from '@babylonjs/core/Maths/math.vector'
 import { TransformNode } from '@babylonjs/core/Meshes/transformNode'
-import { CreateLines } from '@babylonjs/core/Meshes/Builders/linesBuilder'
+import {
+  CreateLineSystem,
+  CreateLines,
+} from '@babylonjs/core/Meshes/Builders/linesBuilder'
 import { CreateDisc } from '@babylonjs/core/Meshes/Builders/discBuilder'
 import { StandardMaterial } from '@babylonjs/core/Materials/standardMaterial'
 import { DynamicTexture } from '@babylonjs/core/Materials/Textures/dynamicTexture'
@@ -15,8 +22,12 @@ import '@babylonjs/core/Shaders/default.vertex'
 import '@babylonjs/core/Shaders/default.fragment'
 
 const lineColor = Color3.FromHexString('#8fcf3a')
+// Where the route walks through something: the design system's danger
+// colour (--red-600).
+const warnColor = Color3.FromHexString('#b43c22')
+const WARN = '#b43c22'
 const MARK = 0.55
-const ARC_STEPS = 8
+const SPACING = 0.15
 
 // The selected character's route in the editing scene: the path it walks,
 // corners rounded as it will round them, and a numbered mark on the floor at
@@ -42,11 +53,12 @@ export function routeGuide(world) {
   )
   const materials = new Map()
   let line = null
+  let warned = null
   let marks = []
   let key = ''
 
-  function material(number, stop) {
-    const id = number + (stop ? ' 멈춤' : '')
+  function material(number, stop, warn) {
+    const id = number + (stop ? ' 멈춤' : '') + (warn ? ' 경고' : '')
     if (materials.has(id)) return materials.get(id)
     const size = 128
     const texture = new DynamicTexture('경로 지점 ' + id, size, scene, true)
@@ -57,7 +69,7 @@ export function routeGuide(world) {
     ctx.fillStyle = stop ? '#3f7a12' : '#ffffff'
     ctx.fill()
     ctx.lineWidth = 8
-    ctx.strokeStyle = stop ? '#ffffff' : '#3f7a12'
+    ctx.strokeStyle = warn ? WARN : stop ? '#ffffff' : '#3f7a12'
     ctx.stroke()
     ctx.fillStyle = stop ? '#ffffff' : '#1f2a14'
     ctx.font = '700 64px Pretendard, system-ui, sans-serif'
@@ -78,31 +90,32 @@ export function routeGuide(world) {
   }
   function clear() {
     line?.dispose()
+    warned?.dispose()
     for (const mark of marks) mark.dispose()
-    line = null
+    line = warned = null
     marks = []
   }
-  // The path as the character walks it, sampled along its rounded corners.
+  // The path as the character walks it, its corners rounded and its floor
+  // heights followed, as samples that know their leg.
   function path(route, scale) {
-    const timeline = routeTimeline(
-      { ...route, speed: 1 },
-      { radius: 0.6 * scale },
+    const timeline = routeTimeline({ ...route, speed: 1 }, { scale })
+    return routeLine(timeline, SPACING).map((p) =>
+      Object.assign(new Vector3(p.x, p.y, p.z), { leg: p.leg }),
     )
-    const points = []
-    const add = (x, z) => {
-      const last = points.at(-1)
-      if (!last || Math.hypot(last.x - x, last.z - z) > 1e-4)
-        points.push(new Vector3(x, 0, z))
-    }
-    for (const s of timeline.segments) {
-      if (s.kind !== 'line' && s.kind !== 'arc') continue
-      const steps = s.kind === 'arc' ? ARC_STEPS : 1
-      for (let i = 0; i <= steps; i++) {
-        const at = routeAt(timeline, s.start + (s.duration * i) / steps)
-        add(at.x, at.z)
+  }
+  // The stretches of `points` on legs in `legs`, as separate runs.
+  function runs(points, legs) {
+    const out = []
+    let run = null
+    for (const p of points) {
+      if (!legs.has(p.leg)) {
+        run = null
+        continue
       }
+      if (!run) out.push((run = []))
+      run.push(p)
     }
-    return points
+    return out.filter((r) => r.length > 1)
   }
   function place(room, position) {
     const node = rooms.get(room) ?? null
@@ -112,8 +125,8 @@ export function routeGuide(world) {
     marks.forEach((mark, i) => {
       const at = new Vector3(
         position[0] + offsets[i][0],
-        position[1] + 0.06,
-        position[2] + offsets[i][1],
+        position[1] + offsets[i][1] + 0.06,
+        position[2] + offsets[i][2],
       )
       mark.position.copyFrom(
         matrix ? Vector3.TransformCoordinates(at, matrix) : at,
@@ -122,8 +135,12 @@ export function routeGuide(world) {
     world.wake()
   }
   return Object.freeze({
-    /** Shows character `c`'s route; null or a character without one hides it. */
-    show(c) {
+    /**
+     * Shows character `c`'s route; null or a character without one hides
+     * it. `warnings` (see routeTerrain) colour the legs and points that walk
+     * through something.
+     */
+    show(c, warnings = []) {
       if (!c?.route) {
         if (key) world.wake()
         root.setEnabled(false)
@@ -134,7 +151,13 @@ export function routeGuide(world) {
       }
       root.setEnabled(true)
       floor.setEnabled(true)
-      const next = JSON.stringify([c.route.points, c.route.mode, c.scale])
+      const next = JSON.stringify([
+        c.route.points,
+        c.route.mode,
+        c.route.path,
+        c.scale,
+        warnings,
+      ])
       if (next === key) return place(c.room, c.position)
       key = next
       clear()
@@ -146,7 +169,23 @@ export function routeGuide(world) {
         line.renderingGroupId = 1
         line.parent = root
       }
-      offsets = c.route.points.map((p) => p.at)
+      const legs = new Set(warnings.flatMap((w) => [w.leg ?? []].flat()))
+      const bad = runs(points, legs)
+      if (bad.length) {
+        warned = CreateLineSystem('경로 경고', { lines: bad }, scene)
+        warned.color = warnColor
+        warned.isPickable = false
+        warned.renderingGroupId = 1
+        warned.parent = root
+      }
+      const inside = new Set(warnings.map((w) => w.point))
+      // A mark sits on the floor the route found under its point.
+      const heights = routePath(c.route)?.y
+      offsets = c.route.points.map((p, i) => [
+        p.at[0],
+        heights?.[i] ?? 0,
+        p.at[1],
+      ])
       marks = c.route.points.map((p, i) => {
         const mark = CreateDisc(
           '경로 지점 ' + (i + 1),
@@ -154,7 +193,7 @@ export function routeGuide(world) {
           scene,
         )
         mark.rotation.x = -Math.PI / 2
-        mark.material = material(i + 1, !!p.stop)
+        mark.material = material(i + 1, !!p.stop, inside.has(i))
         mark.isPickable = false
         mark.parent = floor
         return mark

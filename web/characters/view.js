@@ -1,5 +1,6 @@
 import { CLAY_PROTECT_KIND } from '../clay-protect-loader.js'
 import { giraffeProportions, restPose } from './pose.js'
+import { STAND_IN_HEIGHT } from '../../shared/character-body.mjs'
 import { TransformNode } from '@babylonjs/core/Meshes/transformNode.js'
 import { Matrix } from '@babylonjs/core/Maths/math.vector.js'
 import '@babylonjs/core/Meshes/thinInstanceMesh.js'
@@ -12,9 +13,6 @@ import { DynamicTexture } from '@babylonjs/core/Materials/Textures/dynamicTextur
 // skeleton, its wearables and reduced levels, the shadow under it, the translucent stand-in
 // shown while a model loads or is missing, and the nodes a click selects it
 // by. This module does not know routes or timetables.
-
-/** How tall the stand-in is, in metres. */
-export const STAND_IN_HEIGHT = 4.6
 
 /**
  * The node drawn for one part of a model at reduced level `level` (0 is the

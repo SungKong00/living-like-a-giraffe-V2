@@ -1,7 +1,11 @@
 import { giraffeDimensions } from '../shared/giraffe-proportions.mjs'
 import { sourceDifference, sourceValues } from '../shared/source-lights.mjs'
 import { lightLimit, lightWithDefaults } from '../shared/studio-lights.mjs'
-import { routeLimits } from '../shared/character-route.mjs'
+import {
+  routeLegs,
+  routeLimits,
+  routeShape,
+} from '../shared/character-route.mjs'
 import { wearFits } from '../shared/wear-fits.mjs'
 import { z } from 'zod'
 import { isDeepStrictEqual as equal } from 'node:util'
@@ -152,6 +156,26 @@ const route = z.strictObject({
     .optional(),
   walk: clip,
   idle: clip.nullable().optional(),
+  // false walks straight from point to point; missing goes round obstacles.
+  avoid: z.literal(false).optional(),
+  // Worked out by the studio from the room around the route (see
+  // shared/route-terrain.mjs), never typed in: the floor height under each
+  // point and the corners each leg turns to get round obstacles, all from
+  // where the character stands. `shape` names the points it was made for.
+  path: z
+    .strictObject({
+      shape: z.string().regex(/^h[0-9a-f]{8}$/),
+      basis: z.string().regex(/^t[0-9]+:[0-9a-f]{8}$/),
+      y: z.array(number).max(routeLimits.points.max),
+      legs: z
+        .array(
+          z
+            .array(z.tuple([number, number, number]))
+            .max(routeLimits.corners.leg),
+        )
+        .max(routeLimits.points.max),
+    })
+    .optional(),
 })
 const wearId = z.string().min(1).max(40)
 // Characters never round-trip through Blender, so their own motion and speed
@@ -321,6 +345,15 @@ export function validate(input, catalog) {
     if (g.page && !pages.includes(g.page)) delete g.page
     // A route starts where the character stands.
     if (g.route) g.route.points[0].at = [0, 0]
+    const path = g.route?.path
+    if (path) {
+      const fits =
+        path.shape === routeShape(g.route) &&
+        path.legs.length === routeLegs(g.route).length &&
+        path.y.length === g.route.points.length &&
+        path.legs.flat().length <= routeLimits.corners.route
+      if (!fits) throw Error(g.label + '의 경로 계산이 지점과 맞지 않습니다.')
+    }
   }
   // An object removed here or by a Blender handoff takes its overrides along.
   if (data.overrides?.clay) {

@@ -799,11 +799,61 @@ async function openScene(
       return [id, { min, max }]
     }),
   )
+  // Furniture kinds measured once from their templates, in their own axes.
+  const itemBoxes = new Map()
+  const inItem = (n) => {
+    for (; n; n = n.parent) if (extras(n).itemId) return true
+    return false
+  }
   return {
     ...viewer,
     ...cameraView,
     camera,
     roomBounds,
+    /**
+     * Room `id`'s own shape as the world file has it: its floor, walls and
+     * fixed props, without the furniture that moves, the characters or the
+     * editing guides.
+     */
+    roomShape(id) {
+      const room = rooms.get(id)
+      if (!room) return []
+      return imported.meshes.filter(
+        (m) =>
+          !m.isDisposed() &&
+          m.isEnabled() &&
+          m.getTotalVertices() > 0 &&
+          m.isDescendantOf(room) &&
+          !inItem(m),
+      )
+    },
+    /**
+     * The box, { min, max } as [x, y, z], a kind of furniture fills in its
+     * own coordinates (before a layout item moves, turns or sizes it), or
+     * null for a kind the world does not have.
+     */
+    itemBox(kind) {
+      if (itemBoxes.has(kind)) return itemBoxes.get(kind)
+      const template = templates.get(kind)
+      let box = null
+      if (template) {
+        const into = template.computeWorldMatrix(true).clone().invert()
+        const min = new Vector3(Infinity, Infinity, Infinity)
+        const max = min.scale(-1)
+        for (const mesh of [template, ...template.getChildMeshes(false)]) {
+          if (!mesh.getTotalVertices?.()) continue
+          const to = mesh.computeWorldMatrix(true).multiply(into)
+          for (const corner of mesh.getBoundingInfo().boundingBox.vectors) {
+            const p = Vector3.TransformCoordinates(corner, to)
+            min.minimizeInPlace(p)
+            max.maximizeInPlace(p)
+          }
+        }
+        if (min.x <= max.x) box = { min: min.asArray(), max: max.asArray() }
+      }
+      itemBoxes.set(kind, box)
+      return box
+    },
     overview: () => look(center, 1),
     instances,
     get claySurfaceFrame() {

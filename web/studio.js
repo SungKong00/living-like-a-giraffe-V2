@@ -50,6 +50,7 @@ import {
 } from './characters/index.js'
 import { clayLayer, updateStudioClay } from './studio-clay-layer.js'
 import { routeGuide } from './route-guide.js'
+import { routeTerrain } from './route-terrain.js'
 import { characterClips, routeLimits } from '../shared/character-route.mjs'
 import { openVersions } from './studio-versions.js'
 import { clayDefaults } from './clay-field.js'
@@ -226,6 +227,8 @@ export async function studio() {
   let characterLibrary = { models: [], motions: [], fallback: null }
   let cast = null
   let guide = null
+  // Plans routes round the rooms' shape; every edit passes through it.
+  let terrain = null
   const clay = clayLayer()
   // Scene parts drawn by the studio itself rather than by scene.js.
   // `moving`: a slider is still being dragged. Rooms are large, so their
@@ -245,7 +248,7 @@ export async function studio() {
       selection?.type === 'character' &&
       ops.find(shown, 'characters', selection.id)
     const route = c && c.route ? c : null
-    guide?.show(route)
+    guide?.show(route, route ? (terrain?.warnings(shown, c.id) ?? []) : [])
     cast?.rehearse(route ? c.id : null, ui.routePlay && !ui.routing)
   }
   const entities = entityQueries({
@@ -583,9 +586,14 @@ export async function studio() {
     if (!entities.exists(selection)) return select(null)
     render()
   }
+  // Every edit, kept or previewed, ends with the routes it touched planned
+  // again (see routeTerrain), so a recorded draft never holds a stale plan.
   function change(edit) {
     let result
-    history.change((d) => (result = edit(d)), selection)
+    history.change((d) => {
+      result = edit(d)
+      terrain?.refresh(d)
+    }, selection)
     autosave.schedule()
     apply()
     return result
@@ -595,6 +603,7 @@ export async function studio() {
     transient = true
     shown = history.value
     edit(shown)
+    terrain?.refresh(shown)
     world?.update(shown)
     refreshScene({ moving: true })
   }
@@ -873,9 +882,19 @@ export async function studio() {
       position: [align(x), c.position[1], align(z)],
     }
   }
+  // Routes planned for another world file, planner or model height are
+  // planned again as one edit the operator can undo.
+  function replanRoutes() {
+    if (!terrain) return
+    const count = terrain.refresh(history.value).length
+    if (!count) return
+    change(() => {})
+    notify('경로 ' + count + '개를 지금 월드에 맞춰 다시 계산했습니다.', true)
+  }
   function useLibrary(next) {
     characterLibrary = next
     cast?.setLibrary(next)
+    replanRoutes()
     outlineKey = inspectorKey = ''
     refreshScene()
     render()
@@ -1228,6 +1247,8 @@ export async function studio() {
     setPlacing,
     // How the scene plays a character's route (see characterLayer.route).
     routeInfo: (id) => cast?.route(id) ?? null,
+    // What the route of character `id` walks through (see routeTerrain).
+    routeWarnings: (id) => terrain?.warnings(shown, id) ?? [],
     // Stride measured from a walking character of this model, if any.
     modelStride: (id) =>
       (shown.characters ?? [])
@@ -1676,6 +1697,8 @@ export async function studio() {
     },
   })
   cast.setLibrary(characterLibrary)
+  terrain = routeTerrain(world, { model: saved.model, height: cast.height })
+  replanRoutes()
   refreshScene()
   projection = selectionPreview(
     world,

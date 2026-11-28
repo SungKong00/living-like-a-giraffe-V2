@@ -157,3 +157,92 @@ export async function checkPublishedRoute(browser, origin, errors) {
   await until(true, '방으로 돌아와도 캐릭터가 다시 걷지 않습니다')
   await page.close()
 }
+
+// A route across the sauna's bench goes round it. Opening the studio plans
+// a route saved without a plan, the avoid toggle and moving the bench plan
+// it again, and one undo takes the bench and the plan back together.
+export async function checkRouteTerrain(page, origin, tree) {
+  const saved = () => page.locator('[data-save-state="saved"]').waitFor()
+  const draft = async () =>
+    (await page.request.get(origin + '/api/admin/draft')).json()
+  const route = async () => (await draft()).layout.characters[0].route
+  const before = await draft()
+  const bench = before.layout.items.find((i) => i.id === 'sauna-bench')
+  // From one end of the bench to the other, straight along it.
+  const walker = {
+    id: 'bench-walker',
+    room: 'sauna',
+    label: '벤치 돌기',
+    model: 'riragi-biped',
+    position: [bench.position[0], 0, bench.position[2] - 3.9],
+    yaw: 0,
+    scale: 0.5,
+    route: {
+      points: [{ at: [0, 0] }, { at: [0, 8] }],
+      mode: 'pingpong',
+      walk: 'riragi-biped/두 발 걷기',
+    },
+  }
+  const put = await page.request.put(origin + '/api/admin/draft', {
+    data: {
+      revision: before.id,
+      layout: { ...before.layout, characters: [walker] },
+    },
+  })
+  assert.equal(put.status(), 200)
+  await page.goto(origin + '/studio')
+  await page.waitForFunction(
+    () => performance.getEntriesByName('riragi-world-ready').length,
+  )
+  await page
+    .getByText('경로 1개를 지금 월드에 맞춰 다시 계산했습니다.')
+    .waitFor()
+  await saved()
+  const planned = (await route()).path
+  assert.ok(planned.legs[0].length > 0, '벤치를 돌아가지 않습니다')
+  assert.deepEqual(planned.y, [0, 0])
+  // Opening again finds the plan up to date and records nothing.
+  await page.goto(origin + '/studio')
+  await page.waitForFunction(
+    () => performance.getEntriesByName('riragi-world-ready').length,
+  )
+  await tree('벤치 돌기').waitFor()
+  await page.waitForTimeout(1000)
+  assert.equal(await page.getByText(/경로 \d+개를 지금 월드에/).count(), 0)
+  assert.deepEqual((await route()).path, planned)
+
+  await tree('벤치 돌기').click()
+  const avoid = page.getByRole('button', { name: '가구와 벽 피하기' })
+  await avoid.click()
+  await page.getByText('1번 → 2번 구간이 가구나 벽을 지나갑니다.').waitFor()
+  await saved()
+  assert.equal((await route()).avoid, false)
+  assert.deepEqual((await route()).path.legs, [[]])
+  await avoid.click()
+  await saved()
+  assert.deepEqual((await route()).path, planned)
+  assert.equal(await page.getByText('막힌 곳을 지나는 경로').count(), 0)
+
+  // Moving the bench plans the route again; undo restores both in one step.
+  await tree('나무 벤치').click()
+  const x = page.getByLabel('위치 X')
+  await x.fill(String(bench.position[0] + 5))
+  await x.press('Enter')
+  await saved()
+  assert.notDeepEqual((await route()).path, planned)
+  await page
+    .locator('.studio-bar')
+    .getByRole('button', { name: '되돌리기', exact: true })
+    .click()
+  await saved()
+  const back = await draft()
+  assert.deepEqual(
+    back.layout.items.find((i) => i.id === 'sauna-bench').position,
+    bench.position,
+  )
+  assert.deepEqual(back.layout.characters[0].route.path, planned)
+
+  await tree('벤치 돌기').click()
+  await page.getByRole('button', { name: '캐릭터 삭제' }).click()
+  await saved()
+}

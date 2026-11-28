@@ -30,7 +30,11 @@ import { clayMotionSection, hatchRow } from './clay-motion-controls.js'
 import { lightInspector } from './light-inspector.js'
 import { entityTypes } from './studio-entities.js'
 import * as ops from './edit-ops.js'
-import { routeDefaults, routeLimits } from '../shared/character-route.mjs'
+import {
+  routeDefaults,
+  routeLegs,
+  routeLimits,
+} from '../shared/character-route.mjs'
 import {
   clayDefaults,
   clayFor,
@@ -1572,6 +1576,27 @@ function routePointRows(c, editor, modelId, p, i) {
   )
   return rows
 }
+// What the route walks through, one sentence a leg or point, or null.
+function routeWarningNote(route, warnings) {
+  if (!warnings.length) return null
+  const legs = routeLegs(route)
+  const leg = (i) => legs[i][0] + 1 + '번 → ' + (legs[i][1] + 1) + '번'
+  const lines = warnings.map((w) =>
+    w.reason === 'apart'
+      ? w.point + 1 + '번 지점은 캐릭터 자리에서 걸어서 갈 수 없는 곳입니다.'
+      : w.point !== undefined
+        ? w.point + 1 + '번 지점이 가구나 벽 위에 있습니다.'
+        : w.reason === 'noway'
+          ? leg(w.leg) + ' 구간은 돌아갈 길이 없어 곧게 걷습니다.'
+          : leg(w.leg) + ' 구간이 가구나 벽을 지나갑니다.',
+  )
+  return Callout({
+    tone: 'warning',
+    title: '막힌 곳을 지나는 경로',
+    message: lines.join(' '),
+  })
+}
+
 function routeSection(c, editor, modelId) {
   const route = c.route
   const drawing = editor.view.routing?.id === c.id
@@ -1624,6 +1649,7 @@ function routeSection(c, editor, modelId) {
       (info?.duration ? ' · 한 바퀴 ' + seconds(info.duration) : ''),
     children: [
       drawingNote,
+      routeWarningNote(route, editor.routeWarnings(c.id)),
       PropertyRow({
         label: '미리보기',
         children: [
@@ -1654,6 +1680,20 @@ function routeSection(c, editor, modelId) {
             value: route.mode ?? routeDefaults.mode,
             options: routeModes,
             onChange: (mode) => editor.setRoute(c.id, { mode }),
+          }),
+        ],
+      }),
+      PropertyRow({
+        label: '피하기',
+        children: [
+          Toggle({
+            label: '가구와 벽 피하기',
+            key: 'route-avoid',
+            icon: 'furniture',
+            pressed: route.avoid !== false,
+            hint: '끄면 지점 사이를 곧게 걷습니다.',
+            onChange: (on) =>
+              editor.setRoute(c.id, { avoid: on ? undefined : false }),
           }),
         ],
       }),

@@ -95,7 +95,13 @@ export function characterCast(
       if (walking(entry)) {
         const route = entry.route
         route.at = routeAt(route.timeline, time() - route.start)
-        settle(entry, route.at.x, route.at.z, route.at.yaw ?? route.base.yaw)
+        settle(
+          entry,
+          route.at.x,
+          route.at.y,
+          route.at.z,
+          route.at.yaw ?? route.base.yaw,
+        )
       }
       // The character the studio rehearses always shows.
       entry.shown =
@@ -135,15 +141,16 @@ export function characterCast(
       )
     return entry.tracks.get(motion)
   }
-  function settle(entry, x, z, yaw) {
+  // `y` is the floor height the route found there, from the character's own.
+  function settle(entry, x, y, z, yaw) {
     const { position } = entry.route.base
-    entry.root.position.set(position[0] + x, position[1], position[2] + z)
+    entry.root.position.set(position[0] + x, position[1] + y, position[2] + z)
     entry.root.rotation.y = yaw * radians
   }
   // At the first point as placed, standing.
   function stand(entry) {
     const route = entry.route
-    settle(entry, 0, 0, route.base.yaw)
+    settle(entry, 0, route.timeline?.height ?? 0, 0, route.base.yaw)
     writePose(route, [{ clip: route.idle, time: 0, weight: 1, loop: true }])
   }
   function stride(entry, route, name, clip) {
@@ -209,7 +216,7 @@ export function characterCast(
       { ...c.route, speed: route.speed },
       {
         duration: (clip) => route.clips.get(clip)?.duration,
-        radius: 0.6 * c.scale,
+        scale: c.scale,
         forward: FORWARD,
         walkRate: Math.min(2, Math.max(0.5, route.pace)),
       },

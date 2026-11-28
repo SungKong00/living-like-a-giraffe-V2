@@ -33,7 +33,11 @@ async function stage() {
   const clock = { ms: 0 }
   const screen = { shows: false }
   const asked = []
-  function walker(id) {
+  const twoPoints = {
+    points: [{ at: [0, 0] }, { at: [6, 0] }],
+    walk: 'file/walk',
+  }
+  function walker(id, route = twoPoints) {
     const cast = characterCast(
       { scene, wake() {} },
       { clip: async () => walk },
@@ -61,7 +65,7 @@ async function stage() {
       position: [0, 0, 0],
       yaw: 0,
       scale: 1,
-      route: { points: [{ at: [0, 0] }, { at: [6, 0] }], walk: 'file/walk' },
+      route,
     }
     cast.perform(entry, c, null, null, 2)
     return { cast, root, joint }
@@ -139,6 +143,39 @@ test('화면 밖 캐릭터는 자세 없이 경로만 나아가고, 들어오면
     a.cast.rehearse('a', true)
     s.clock.ms += 300
     assert.equal(a.cast.animating(), true)
+  } finally {
+    s.dispose()
+  }
+})
+
+test('계산한 길의 바닥 높이에 캐릭터를 세운다', async () => {
+  const { routeLegs, routeShape } =
+    await import('../shared/character-route.mjs')
+  const s = await stage()
+  try {
+    const route = {
+      points: [{ at: [0, 0] }, { at: [6, 0] }],
+      mode: 'pingpong',
+      walk: 'file/walk',
+    }
+    route.path = {
+      shape: routeShape(route),
+      basis: 't1:00000000',
+      y: [0.2, 0.8],
+      legs: routeLegs(route).map(() => []),
+    }
+    const a = s.walker('h', route)
+    await s.ready(a, 'h')
+    const heights = []
+    for (let ms = 0; ms < 20000; ms += 250) {
+      s.clock.ms = ms
+      a.cast.animating()
+      heights.push(a.root.position.y)
+    }
+    const low = Math.min(...heights)
+    const high = Math.max(...heights)
+    assert.ok(Math.abs(low - 0.2) < 0.05, '낮은 끝 ' + low)
+    assert.ok(Math.abs(high - 0.8) < 0.05, '높은 끝 ' + high)
   } finally {
     s.dispose()
   }

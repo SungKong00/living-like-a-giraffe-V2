@@ -6,6 +6,10 @@ import {
   characterClips,
   retargetRoute,
   routeAt,
+  routeLegs,
+  routeLine,
+  routePath,
+  routeShape,
   routeTimeline,
   strideFromSamples,
   turnBetween,
@@ -113,7 +117,7 @@ test('경로가 쓰는 동작 파일도 공개 목록과 사용 중 판정에 �
 })
 
 test('지나가기 지점은 멈추지 않고 모서리를 둥글게 돈다', () => {
-  const t = timeline(square(), { radius: 0.5 })
+  const t = timeline(square())
   assert.ok(t.segments.every((s) => s.kind === 'line' || s.kind === 'arc'))
   assert.equal(t.segments.filter((s) => s.kind === 'arc').length, 3)
   // The whole lap is walked at the route's speed with no jump in place.
@@ -213,7 +217,7 @@ test('왕복은 양 끝에서 제자리로 돌아서고 안쪽 지점을 다시 
 })
 
 test('걷기 시계는 바퀴가 바뀌어도 이어지고 돌 때는 절반 빠르기로 흐른다', () => {
-  const t = timeline(square(), { radius: 0.5 })
+  const t = timeline(square())
   const end = routeAt(t, t.duration - 1e-4).layers.at(-1).time
   const next = routeAt(t, t.duration + 1e-4).layers.at(-1).time
   near(next - end, 2e-4, 1e-6)
@@ -326,4 +330,112 @@ test('모델의 걸음 길이는 정한 값을 새 파일에도 지키고 지우
   assert.equal(characterSheet(layout, replaced.library).models[id].stride, 1.23)
   view = await library.updateModel(id, { stride: null })
   assert.equal(view.models[0].stride, undefined)
+})
+
+// A computed path for `route`: no corners and flat unless given.
+const pathFor = (route, { y, legs } = {}) => ({
+  shape: routeShape(route),
+  basis: 't1:00000000',
+  y: y ?? route.points.map(() => 0),
+  legs: legs ?? routeLegs(route).map(() => []),
+})
+
+test('구간 순서는 반복 방식이 정하고, 계산한 길은 만든 지점에만 맞는다', () => {
+  const loop = square()
+  assert.deepEqual(routeLegs(loop), [
+    [0, 1],
+    [1, 2],
+    [2, 0],
+  ])
+  assert.deepEqual(routeLegs(square({ mode: 'pingpong' })), [
+    [0, 1],
+    [1, 2],
+  ])
+  const path = pathFor(loop)
+  assert.equal(routePath({ ...loop, path }), path)
+  // Moving a point or changing the way round leaves the old path behind.
+  const moved = { ...loop, points: [...loop.points] }
+  moved.points[1] = { at: [5, 0] }
+  assert.equal(routePath({ ...moved, path }), null)
+  assert.equal(routePath({ ...loop, mode: 'pingpong', path }), null)
+  // A stale path is walked as if there were none.
+  const plain = timeline(loop)
+  const stale = timeline({ ...moved, path: pathFor(loop, { y: [1, 1, 1] }) })
+  assert.equal(stale.segments.length, timeline(moved).segments.length)
+  assert.ok(stale.segments.every((s) => [s.y].flat().every((y) => y === 0)))
+  assert.ok(plain.duration > 0)
+})
+
+test('계산한 길의 꺾임점은 멈추지 않고 돌아가며, 높이를 따라 걷는다', () => {
+  const route = {
+    points: [{ at: [0, 0] }, { at: [4, 0], stop: { wait: 1 } }],
+    mode: 'pingpong',
+    walk: WALK,
+    speed: 1,
+  }
+  // Round an obstacle at [2, 0] by way of [2, 1], and climb 0.4 m on the way.
+  route.path = pathFor(route, { y: [0, 0.4], legs: [[[2, 0.2, 1]]] })
+  const t = timeline(route)
+  const line = routeLine(t, 0.05)
+  // Out and home both bend round the corner and never touch the obstacle.
+  assert.ok(line.every((p) => Math.hypot(p.x - 2, p.z) > 0.3))
+  assert.equal(t.segments.filter((s) => s.kind === 'arc').length, 2)
+  assert.ok(t.segments.filter((s) => s.kind === 'wait').length === 1)
+  // Height climbs evenly along the legs and the stop stands at its own.
+  const top = Math.max(...line.map((p) => p.y))
+  near(top, 0.4, 1e-6)
+  for (let i = 1; i < line.length; i++)
+    assert.ok(Math.abs(line[i].y - line[i - 1].y) < 0.05)
+  const wait = t.segments.find((s) => s.kind === 'wait')
+  near(routeAt(t, wait.start + 0.5).y, 0.4)
+  assert.deepEqual([...new Set(line.map((p) => p.leg))], [0])
+  // Points stand on their floor before the route starts.
+  near(
+    routeAt(timeline({ ...route, path: pathFor(route, { y: [0.3, 0.3] }) }), 0)
+      .y,
+    0.3,
+  )
+})
+
+test('서버와 편집 명령은 지점과 맞지 않는 경로 계산을 받지 않는다', () => {
+  const route = square()
+  const path = pathFor(route, { legs: [[[2, 0, 1]], [], []] })
+  const saved = validate(
+    draft(character({ ...route, avoid: false, path })),
+    catalog,
+  )
+  assert.deepEqual(saved.characters[0].route.path, path)
+  assert.equal(saved.characters[0].route.avoid, false)
+  const moved = { ...route, points: [...route.points] }
+  moved.points[2] = { at: [5, 5] }
+  assert.throws(
+    () => validate(draft(character({ ...moved, path })), catalog),
+    /경로 계산이 지점과 맞지 않습니다/,
+  )
+  assert.throws(
+    () =>
+      validate(
+        draft(character({ ...route, path: { ...path, legs: [[], []] } })),
+        catalog,
+      ),
+    /경로 계산이 지점과 맞지 않습니다/,
+  )
+  assert.throws(() =>
+    validate(
+      draft(
+        character({
+          ...route,
+          path: { ...path, legs: [Array(49).fill([0, 0, 0]), [], []] },
+        }),
+      ),
+      catalog,
+    ),
+  )
+  // Only the planner writes a path; edits drop or refuse one.
+  const layout = draft(character(route))
+  ops.setRoute(layout, 'tall', { ...route, path })
+  assert.equal(layout.characters[0].route.path, undefined)
+  assert.throws(() => ops.patchRoute(layout, 'tall', { path }), /편집 명령/)
+  ops.patchRoute(layout, 'tall', { avoid: false })
+  assert.equal(layout.characters[0].route.avoid, false)
 })
