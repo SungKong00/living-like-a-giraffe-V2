@@ -253,23 +253,39 @@ export function Select(props) {
     size: is.oneOf(FIELD_SIZES, 'md'),
     onChange: is.func().required,
   })
+  // Options with the same `group` sit together under that heading; options
+  // without one stay where they are.
+  const groups = new Map()
+  const children = []
+  for (const item of o.options) {
+    invariant(
+      item &&
+        typeof item.value === 'string' &&
+        typeof item.label === 'string' &&
+        (item.group === undefined || typeof item.group === 'string'),
+      'Select',
+      'options의 각 항목은 { value, label, group? } 문자열이어야 합니다.',
+    )
+    const option = el(
+      'option',
+      { value: item.value, disabled: !!item.disabled },
+      item.label,
+    )
+    if (item.group === undefined) {
+      children.push(option)
+      continue
+    }
+    if (!groups.has(item.group)) {
+      const group = el('optgroup', { label: item.group })
+      groups.set(item.group, group)
+      children.push(group)
+    }
+    groups.get(item.group).append(option)
+  }
   const node = el(
     'select',
     { class: 'ui-select__control', 'data-key': o.key, 'aria-label': o.label },
-    ...o.options.map((item) => {
-      invariant(
-        item &&
-          typeof item.value === 'string' &&
-          typeof item.label === 'string',
-        'Select',
-        'options의 각 항목은 { value, label } 문자열이어야 합니다.',
-      )
-      return el(
-        'option',
-        { value: item.value, disabled: !!item.disabled },
-        item.label,
-      )
-    }),
+    ...children,
   )
   node.value = o.value
   node.addEventListener('change', () => o.onChange(node.value))

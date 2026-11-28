@@ -1398,8 +1398,11 @@
     min-height: var(--control-sm);
   }
   .ui-property--stack {
-    grid-template-columns: minmax(0, 1fr);
+    grid-template-columns: minmax(0, 1fr) auto;
     gap: var(--space-1-5);
+  }
+  .ui-property--stack > .ui-property__controls {
+    grid-column: 1 / -1;
   }
   .ui-property__label {
     font: var(--text-caption);
@@ -1586,6 +1589,50 @@
   }
   .ui-file-list__empty {
     margin: 0;
+  }
+
+  /* ---------- Ordered list ---------- */
+  .ui-ordered-list {
+    display: grid;
+    align-self: stretch;
+    justify-items: start;
+    width: 100%;
+    gap: var(--space-1);
+  }
+  .ui-ordered-list__items {
+    display: grid;
+    width: 100%;
+    gap: var(--space-1);
+    margin: 0;
+    padding: 0;
+    list-style: none;
+  }
+  .ui-ordered-list__item {
+    display: grid;
+    grid-template-columns: var(--icon-sm) minmax(0, 1fr) auto;
+    align-items: center;
+    gap: var(--space-1-5);
+  }
+  .ui-ordered-list__marker {
+    display: inline-flex;
+    justify-content: center;
+    font: var(--text-caption);
+    font-variant-numeric: tabular-nums;
+    color: var(--color-text-tertiary);
+  }
+  .ui-ordered-list__empty {
+    width: 100%;
+    margin: 0;
+    padding: var(--space-2) var(--space-3);
+    border: 1px dashed var(--color-border);
+    border-radius: var(--radius-md);
+    font: var(--text-caption);
+    color: var(--color-text-secondary);
+  }
+  .ui-ordered-list__note {
+    margin: 0;
+    font: var(--text-caption);
+    color: var(--color-text-tertiary);
   }
 
   .ui-chip-list {

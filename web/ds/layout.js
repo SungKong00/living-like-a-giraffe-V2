@@ -1,7 +1,8 @@
 import { el, cx } from './dom.js'
 import { Icon } from './icon.js'
 import { options, is, invariant, viewClass } from './contract.js'
-import { IconButton } from './button.js'
+import { Button, IconButton } from './button.js'
+import { Menu } from './overlay.js'
 
 // Building blocks for property panels and toolbars. A panel reads top to
 // bottom as PanelHeader → PanelSection* and every labelled control sits in a
@@ -91,6 +92,18 @@ export function PropertyRow(props) {
     '덮어쓴 행에는 label 또는 override.subject가 필요합니다.',
   )
   const subject = override?.subject || o.label
+  const reset = override
+    ? el(
+        'span',
+        { class: 'ui-property__reset' },
+        IconButton({
+          icon: 'reset',
+          label: subject + ' ' + override.from + ' 값으로 되돌리기',
+          size: 'sm',
+          onClick: override.onReset,
+        }),
+      )
+    : null
   return el(
     'div',
     {
@@ -108,22 +121,14 @@ export function PropertyRow(props) {
       },
       o.label,
     ),
+    // A stacked row keeps its reset on the label line, beside the subject
+    // it resets, instead of wrapping under a full-width control.
+    o.stack ? reset : null,
     el(
       'div',
       { class: 'ui-property__controls' },
       ...o.children,
-      override
-        ? el(
-            'span',
-            { class: 'ui-property__reset' },
-            IconButton({
-              icon: 'reset',
-              label: subject + ' ' + override.from + ' 값으로 되돌리기',
-              size: 'sm',
-              onClick: override.onReset,
-            }),
-          )
-        : null,
+      o.stack ? null : reset,
     ),
   )
 }
@@ -281,6 +286,135 @@ export function FileList(props) {
           : null,
       )
     }),
+  )
+}
+
+/**
+ * A short ordered list the operator edits in place: every row holds the
+ * same control and the same row menu (move up, move down, duplicate,
+ * remove), and an add menu appends to the end. The list owns how rows move
+ * and how many fit; the view only turns the values it gets back into its
+ * own format. `marker: 'shuffle'` says the order does not matter.
+ */
+export function OrderedList(props) {
+  const o = options('OrderedList', props, {
+    label: is.string().required,
+    items: is.array().required,
+    onChange: is.func().required,
+    key: is.string(),
+    marker: is.oneOf(['number', 'shuffle'], 'number'),
+    limit: is.number(Infinity),
+    empty: is.string('항목이 없습니다.'),
+    add: is.any(),
+  })
+  const items = o.items.map((item) =>
+    options('OrderedList.item', item, {
+      value: is.any(),
+      control: is.node().required,
+    }),
+  )
+  const values = items.map((i) => i.value)
+  const full = values.length >= o.limit
+  const change = (edit) => {
+    const next = [...values]
+    edit(next)
+    o.onChange(next)
+  }
+  const move = (from, to) =>
+    change((next) => next.splice(to, 0, ...next.splice(from, 1)))
+  const rows = items.map((item, i) => {
+    const n = i + 1
+    const trigger = IconButton({
+      icon: 'more',
+      label: o.label + ' ' + n + '번 메뉴',
+      size: 'sm',
+      key: o.key && o.key + '-' + i + '-menu',
+    })
+    return el(
+      'li',
+      { class: 'ui-ordered-list__item' },
+      el(
+        'span',
+        { class: 'ui-ordered-list__marker', 'aria-hidden': 'true' },
+        o.marker === 'number' ? String(n) : Icon('shuffle', 'xs'),
+      ),
+      item.control,
+      Menu({
+        trigger,
+        label: o.label + ' ' + n + '번',
+        items: [
+          i > 0 && {
+            label: '위로 옮기기',
+            icon: 'arrow-up',
+            onSelect: () => move(i, i - 1),
+          },
+          i < items.length - 1 && {
+            label: '아래로 옮기기',
+            icon: 'arrow-down',
+            onSelect: () => move(i, i + 1),
+          },
+          {
+            label: '복제',
+            icon: 'copy',
+            disabled: full,
+            onSelect: () => change((next) => next.splice(i + 1, 0, values[i])),
+          },
+          {
+            label: '빼기',
+            icon: 'delete',
+            danger: true,
+            onSelect: () => change((next) => next.splice(i, 1)),
+          },
+        ].filter(Boolean),
+      }).element,
+    )
+  })
+  let add = null
+  if (o.add) {
+    const a = options('OrderedList.add', o.add, {
+      label: is.string().required,
+      sections: is.any().required,
+      empty: is.string(),
+    })
+    add = full
+      ? el(
+          'p',
+          { class: 'ui-ordered-list__note' },
+          '최대 ' + o.limit + '개까지 넣을 수 있습니다.',
+        )
+      : Menu({
+          trigger: Button({
+            label: a.label,
+            icon: 'add',
+            size: 'sm',
+            variant: 'ghost',
+            key: o.key && o.key + '-add',
+          }),
+          label: a.label,
+          width: 'md',
+          placement: 'bottom-start',
+          empty: a.empty,
+          sections: () =>
+            [].concat(a.sections()).map((s) => ({
+              heading: s.heading,
+              items: s.items.map((entry) => ({
+                label: entry.label,
+                onSelect: () => change((next) => next.push(entry.value)),
+              })),
+            })),
+        }).element
+  }
+  return el(
+    'div',
+    { class: 'ui-ordered-list' },
+    rows.length
+      ? el(
+          'ol',
+          { class: 'ui-ordered-list__items', 'aria-label': o.label },
+          ...rows,
+        )
+      : el('p', { class: 'ui-ordered-list__empty' }, o.empty),
+    add,
   )
 }
 
