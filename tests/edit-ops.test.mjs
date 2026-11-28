@@ -127,3 +127,22 @@ test('자동 저장은 409에서 멈추고 이후 변경을 보내지 않는다'
   await new Promise((r) => setTimeout(r, 10))
   assert.equal(count, 1)
 })
+
+test('캐릭터 생김새 편집은 모델과 다른 값만 남긴다', () => {
+  const d = { characters: [{ id: 'riri', proportions: { neck: 1.2 } }] }
+  const riri = () => d.characters[0]
+  ops.setProportion(d, 'riri', 'legs', 1.1)
+  ops.setProportion(d, 'riri', 'neck', 1)
+  assert.deepEqual(riri().proportions, { legs: 1.1 })
+  ops.setProportion(d, 'riri', 'legs', null)
+  assert.equal('proportions' in riri(), false)
+  ops.setWearColor(d, 'riri', 'pants', '#336655')
+  ops.setWearFit(d, 'riri', 'pants', 'leg_width', 0.6)
+  ops.setWearFit(d, 'riri', 'pants', 'leg_length', -0.2)
+  assert.deepEqual(riri().colors, { pants: '#336655' })
+  assert.deepEqual(riri().fit, { pants: { leg_width: 0.6, leg_length: -0.2 } })
+  ops.setWearColor(d, 'riri', 'pants', null)
+  ops.setWearFit(d, 'riri', 'pants', 'leg_width', 0)
+  ops.setWearFit(d, 'riri', 'pants', 'leg_length', null)
+  assert.deepEqual(riri(), { id: 'riri' })
+})

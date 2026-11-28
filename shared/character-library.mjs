@@ -2,6 +2,7 @@ import { characterSheet } from './character-sheet.mjs'
 import { characterClips } from './character-route.mjs'
 import { randomBytes } from 'node:crypto'
 import { getBounds } from '@gltf-transform/core'
+import { isFit, wearFits } from './wear-fits.mjs'
 
 export const BUILTIN = 'riragi'
 export const BIPED = 'riragi-biped'
@@ -37,11 +38,82 @@ function wearablesOf(doc) {
         id,
         label: String(extras.label ?? wearLabels[id] ?? id).slice(0, 40),
         nodes: [],
+        parts: [],
+        named: [],
       })
-    found.get(id).nodes.push(name)
+    const entry = found.get(id)
+    entry.nodes.push(name)
+    entry.parts.push(node)
+    entry.named.push(...namesOf(extras.colorMaterials))
   }
-  return [...found.values()]
+  return [...found.values()].map(({ parts, named, ...w }) => ({
+    ...w,
+    ...looksOf(parts, named),
+  }))
 }
+const namesOf = (listed) =>
+  (Array.isArray(listed) ? listed : String(listed ?? '').split(','))
+    .map((name) => String(name).trim())
+    .filter(Boolean)
+// What a character may change on a wearable: `paint` names the materials
+// its colour replaces and their original colour, `fits` the fit keys its
+// meshes carry as morph targets (see wear-fits.mjs). A wearable's colour is
+// its main material, the one covering the most triangles, unless the model
+// names materials in the `colorMaterials` custom property.
+function looksOf(parts, named) {
+  const area = new Map()
+  const fits = new Set()
+  for (const part of parts)
+    part.traverse((node) => {
+      const mesh = node.getMesh()
+      if (!mesh) return
+      // glTF names morph targets in the mesh's `extras.targetNames`, which
+      // the reader also gives each primitive target as its name.
+      for (const key of mesh.getExtras()?.targetNames ?? [])
+        if (isFit(key)) fits.add(key)
+      for (const prim of mesh.listPrimitives()) {
+        for (const target of prim.listTargets())
+          if (isFit(target.getName())) fits.add(target.getName())
+        const material = prim.getMaterial()
+        if (!material) continue
+        const count =
+          prim.getIndices()?.getCount() ??
+          prim.getAttribute('POSITION')?.getCount() ??
+          0
+        area.set(material, (area.get(material) ?? 0) + count)
+      }
+    })
+  const materials = [...area.keys()]
+  const chosen = named.length
+    ? materials.filter((m) => named.includes(m.getName()))
+    : [...area]
+        .sort((a, b) => b[1] - a[1])
+        .slice(0, 1)
+        .map(([m]) => m)
+  return {
+    ...(chosen.length
+      ? {
+          paint: {
+            materials: chosen.map((m) => m.getName()),
+            color: hexColor(chosen[0].getBaseColorFactor()),
+          },
+        }
+      : {}),
+    fits: Object.keys(wearFits).filter((key) => fits.has(key)),
+  }
+}
+// glTF colour factors are linear; the studio shows sRGB hex.
+const hexColor = (factor) =>
+  '#' +
+  factor
+    .slice(0, 3)
+    .map((v) => {
+      const c = v <= 0.0031308 ? v * 12.92 : 1.055 * v ** (1 / 2.4) - 0.055
+      return Math.round(Math.min(1, Math.max(0, c)) * 255)
+        .toString(16)
+        .padStart(2, '0')
+    })
+    .join('')
 // Reduced levels are meshes with fewer triangles and materials that stand in
 // for a node of the model when characters are small on screen: a node named
 // `LOD1.<node>` or `LOD2.<node>`, or one with the custom properties `lod`

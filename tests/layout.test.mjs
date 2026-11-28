@@ -162,3 +162,32 @@ test('원본 조명은 수정한 값만 저장하고 복원하면 원래 굽기 
   editSource(d, native, null)
   assert.deepEqual(initial, lightingInput(d))
 })
+
+test('캐릭터 옷의 색과 핏은 형식과 범위를 검증하고 그대로 저장한다', () => {
+  const character = (look) => ({
+    id: 'riri',
+    room: 'sauna',
+    label: '리리',
+    position: [0, 0, 0],
+    yaw: 0,
+    scale: 1,
+    wear: ['track-pants'],
+    ...look,
+  })
+  const saved = (look) =>
+    validate({ ...seed(catalog), characters: [character(look)] }, catalog)
+      .characters[0]
+  const look = {
+    colors: { 'track-pants': '#336655' },
+    fit: { 'track-pants': { leg_width: 0.6, body_ease: 0 } },
+  }
+  assert.deepEqual({ colors: saved(look).colors, fit: saved(look).fit }, look)
+  for (const wrong of [
+    { colors: { 'track-pants': 'red' } },
+    { colors: { 'track-pants': '#ABCDEF' } },
+    { fit: { 'track-pants': { leg_width: 1.5 } } },
+    { fit: { 'track-pants': { body_ease: -0.2 } } },
+    { fit: { 'track-pants': { shoulder_up: 0.5 } } },
+  ])
+    assert.throws(() => saved(wrong), JSON.stringify(wrong))
+})

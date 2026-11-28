@@ -2,6 +2,7 @@ import { giraffeDimensions } from '../shared/giraffe-proportions.mjs'
 import { sourceDifference, sourceValues } from '../shared/source-lights.mjs'
 import { lightLimit, lightWithDefaults } from '../shared/studio-lights.mjs'
 import { routeLimits } from '../shared/character-route.mjs'
+import { wearFits } from '../shared/wear-fits.mjs'
 import { z } from 'zod'
 import { isDeepStrictEqual as equal } from 'node:util'
 
@@ -152,6 +153,7 @@ const route = z.strictObject({
   walk: clip,
   idle: clip.nullable().optional(),
 })
+const wearId = z.string().min(1).max(40)
 // Characters never round-trip through Blender, so their own motion and speed
 // overrides live on the character. A missing field follows
 // defaults.character; a missing model shows the library's fallback model.
@@ -184,7 +186,23 @@ const character = z.strictObject({
   // A page opened when a visitor taps the character.
   page: id.optional(),
   // Wearables of the model switched on (IDs from the library).
-  wear: z.array(z.string().min(1).max(40)).max(20).optional(),
+  wear: z.array(wearId).max(20).optional(),
+  // Per wearable, the colour of its painted materials and its fit values.
+  // Both stay when the wearable comes off, so wearing it again restores them.
+  colors: z.record(wearId, z.string().regex(/^#[0-9a-f]{6}$/)).optional(),
+  fit: z
+    .record(
+      wearId,
+      z.strictObject(
+        Object.fromEntries(
+          Object.entries(wearFits).map(([key, { min, max }]) => [
+            key,
+            z.number().min(min).max(max).optional(),
+          ]),
+        ),
+      ),
+    )
+    .optional(),
 })
 const layout = z.strictObject({
   // World-wide values every object follows unless it overrides them.

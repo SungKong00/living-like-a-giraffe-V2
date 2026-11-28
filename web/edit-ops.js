@@ -203,7 +203,6 @@ export function deleteCharacter(layout, id) {
   if (!layout.characters.length) delete layout.characters
   setClay(layout, id, null)
 }
-/** Clears a character's own value so it follows the world default again. */
 /** Switches a wearable of a character's model on or off. */
 export function setWear(layout, id, wear, on) {
   const c = find(layout, 'characters', id)
@@ -213,7 +212,36 @@ export function setWear(layout, id, wear, on) {
   if (list.length) c.wear = list
   else delete c.wear
 }
+// Sets `record[key]`, or removes it when `value` is null; an emptied record
+// leaves its owner. Looks keep only what differs from the model.
+function setIn(owner, field, key, value) {
+  const record = { ...owner[field] }
+  if (value === null) delete record[key]
+  else record[key] = value
+  if (Object.keys(record).length) owner[field] = record
+  else delete owner[field]
+}
+/** A body proportion of a character; null (or 100%) follows the model. */
+export function setProportion(layout, id, key, value) {
+  const c = find(layout, 'characters', id)
+  if (c) setIn(c, 'proportions', key, value === 1 ? null : value)
+}
+/** The colour of a wearable; null shows the model's own colour. */
+export function setWearColor(layout, id, wear, color) {
+  const c = find(layout, 'characters', id)
+  if (c) setIn(c, 'colors', wear, color)
+}
+/** One fit value of a wearable; null (or 0) is the model's own cut. */
+export function setWearFit(layout, id, wear, key, value) {
+  const c = find(layout, 'characters', id)
+  if (!c) return
+  const fit = { ...c.fit?.[wear] }
+  if (value === null || value === 0) delete fit[key]
+  else fit[key] = value
+  setIn(c, 'fit', wear, Object.keys(fit).length ? fit : null)
+}
 
+/** Clears a character's own value so it follows the world default again. */
 export function inheritCharacter(layout, id, key) {
   const c = find(layout, 'characters', id)
   if (c) delete c[key]

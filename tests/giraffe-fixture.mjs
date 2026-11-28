@@ -145,13 +145,30 @@ export async function riggedGiraffe({
     .setSkin(skin)
   const armature = doc.createNode('Armature').addChild(root)
   const scene = doc.createScene('기린').addChild(armature).addChild(body)
-  if (wear)
+  if (wear) {
+    // The cape's cloth, with a fit key and a corrective shape key that is
+    // not fit (see shared/wear-fits.mjs).
+    const still = (name) =>
+      doc
+        .createPrimitiveTarget(name)
+        .setAttribute(
+          'POSITION',
+          accessor('VEC3', new Float32Array(box.length)),
+        )
+    const cloth = primitive
+      .clone()
+      .setMaterial(
+        doc.createMaterial('망토 천').setBaseColorFactor([0.2, 0.4, 0.3, 1]),
+      )
+      .addTarget(still('hem_length'))
+      .addTarget(still('어깨 윗선.R'))
     scene.addChild(
       doc
         .createNode('Wear.Cape')
         .setExtras({ wearable: 'cape' })
-        .setMesh(doc.createMesh('망토').addPrimitive(primitive)),
+        .setMesh(doc.createMesh('망토').addPrimitive(cloth)),
     )
+  }
   animate(doc, buffer, clip, neck, 2)
   return Buffer.from(await new NodeIO().writeBinary(doc))
 }

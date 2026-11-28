@@ -28,6 +28,41 @@ export function levelNode(original, levels, level) {
 }
 
 /**
+ * What each wearable of a spawned model may change: `painted` maps a mesh
+ * to the original material its colour replaces, `fits` lists the morph
+ * targets its fit values drive. Reduced levels of a wearable's nodes change
+ * with it.
+ */
+function wearLooks(nodes, info) {
+  const looks = new Map()
+  for (const w of info?.wearables ?? []) {
+    const roots = [
+      ...w.nodes,
+      ...(info.lods ?? [])
+        .filter((lod) => w.nodes.includes(lod.of))
+        .map((lod) => lod.node),
+    ]
+      .map((name) => nodes.get(name))
+      .filter(Boolean)
+    const painted = new Map()
+    const fits = []
+    for (const root of roots)
+      for (const mesh of [root, ...root.getDescendants(false)]) {
+        if (!mesh.getTotalVertices?.()) continue
+        if (w.paint?.materials.includes(mesh.material?.name))
+          painted.set(mesh, mesh.material)
+        const manager = mesh.morphTargetManager
+        for (let i = 0; i < (manager?.numTargets ?? 0); i++) {
+          const target = manager.getTarget(i)
+          if (w.fits?.includes(target.name)) fits.push(target)
+        }
+      }
+    looks.set(w.id, { painted, fits })
+  }
+  return looks
+}
+
+/**
  * `standIn` draws a placeholder while a model loads or is missing; `shadows`
  * lays a soft round shadow under each character.
  */
@@ -117,6 +152,30 @@ export function characterView(world, { standIn: showStandIn, shadows }) {
         node?.setEnabled(on && node === shown)
     }
   }
+  // Paints and fits each wearable as character `c` chose (see
+  // wear-fits.mjs). A painted material is copied once per character, so
+  // other characters of the model keep the original colour.
+  function restyle(body, c) {
+    for (const [id, look] of body.looks) {
+      const color = c.colors?.[id]
+      for (const [mesh, original] of look.painted) {
+        let next = original
+        if (color) {
+          next = body.painted.get(original)
+          if (!next) {
+            next = original.clone(original.name + ' · ' + c.id)
+            world.styleMaterial(next)
+            body.painted.set(original, next)
+          }
+          if (next.albedoColor)
+            Color3.FromHexString(color).toLinearSpaceToRef(next.albedoColor)
+        }
+        if (mesh.material !== next) mesh.material = next
+      }
+      const fit = c.fit?.[id] ?? {}
+      for (const target of look.fits) target.influence = fit[target.name] ?? 0
+    }
+  }
   return {
     /**
      * Builds character `c` from a model's loaded `container` (library entry
@@ -130,6 +189,7 @@ export function characterView(world, { standIn: showStandIn, shadows }) {
       let head = false
       let protection = null
       let rest = new Map()
+      let looks = new Map()
       const wear = new Map()
       // Parts with reduced levels: original node → Map(level → node).
       const parts = new Map()
@@ -153,6 +213,7 @@ export function characterView(world, { standIn: showStandIn, shadows }) {
         rest = restPose(root.getDescendants(false))
         for (const { id, nodes: names } of info?.wearables ?? [])
           wear.set(id, names.map((name) => nodes.get(name)).filter(Boolean))
+        looks = wearLooks(nodes, info)
         // Reduced levels come cloned with the model; one node per part shows.
         for (const lod of info?.lods ?? []) {
           const original = nodes.get(lod.of)
@@ -204,6 +265,9 @@ export function characterView(world, { standIn: showStandIn, shadows }) {
         head,
         protection,
         wear,
+        looks,
+        // The character's own copies of painted materials: original → copy.
+        painted: new Map(),
         rest,
         parts,
         level: 0,
@@ -227,6 +291,7 @@ export function characterView(world, { standIn: showStandIn, shadows }) {
       body.proportions?.dispose()
       body.root.dispose(false, false)
       for (const skeleton of body.skeletons) skeleton.dispose()
+      for (const copy of body.painted.values()) copy.dispose()
     },
     /**
      * Shows character `c` as placed: its wearables, room, place, facing,
@@ -235,6 +300,7 @@ export function characterView(world, { standIn: showStandIn, shadows }) {
     place(body, c, info) {
       body.wearing = c.wear ?? []
       dress(body)
+      restyle(body, c)
       // 100% is the model's default height; the stand-in is standIn tall.
       const fit = info
         ? info.height / (body.file ? info.measured : STAND_IN_HEIGHT)
