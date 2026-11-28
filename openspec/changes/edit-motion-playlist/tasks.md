@@ -14,4 +14,4 @@
 
 ## 3. 검증
 
-- [ ] 3.1 `tests/character-route-browser.mjs`의 멈춤 동작 선택을 추가 메뉴로 바꾸고 `npm test`, `npm run build`, `npm run test:browser`를 통과한다.
+- [x] 3.1 `tests/character-route-browser.mjs`의 멈춤 동작 선택을 추가 메뉴로 바꾸고 `npm test`, `npm run build`, `npm run test:browser`를 통과한다.
