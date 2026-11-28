@@ -158,6 +158,80 @@
     bottom: var(--space-4);
     translate: -50% 0;
   }
+  /* ---------- 캐릭터 만들기 ---------- */
+  /* The stage covers the scene: the character alone in the middle, the
+     steps of adding one at the top left, the way out at the bottom. */
+  .studio-creator {
+    position: absolute;
+    inset: 0;
+    z-index: var(--z-raised);
+    display: grid;
+    grid-template-rows: minmax(0, 1fr);
+    padding: var(--space-6) var(--space-6)
+      calc(var(--control-xl) + var(--space-8));
+    background: var(--color-bg);
+  }
+  .studio-creator[hidden] {
+    display: none;
+  }
+  .studio-creator__preview {
+    position: relative;
+    display: grid;
+    min-height: 0;
+  }
+  .studio-creator__preview > canvas {
+    position: absolute;
+    inset: 0;
+  }
+  .studio-creator__loading {
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    gap: var(--space-2);
+    margin: 0;
+    font: var(--text-ui);
+    color: var(--color-text-secondary);
+  }
+  .studio-creator__preview:has(canvas:not([hidden])) .studio-creator__loading {
+    display: none;
+  }
+  .studio-creator__steps {
+    position: absolute;
+    top: var(--space-4);
+    left: var(--space-4);
+    padding: var(--space-3) var(--space-4);
+    border-radius: var(--radius-lg);
+    background: var(--color-surface-glass);
+    backdrop-filter: blur(10px);
+    -webkit-backdrop-filter: blur(10px);
+  }
+  .studio-creator__bar {
+    position: absolute;
+    left: 50%;
+    bottom: var(--space-4);
+    translate: -50% 0;
+  }
+  .studio-creator__tabs {
+    margin: 0 0 var(--space-2);
+  }
+  /* A worn garment's colour and fit sit under its switch. */
+  .studio-creator__garment {
+    display: grid;
+    gap: var(--space-1);
+    margin: 0 0 var(--space-2) var(--space-3);
+    padding-left: var(--space-3);
+    border-left: 2px solid var(--color-border-subtle);
+  }
+  .studio-creator__footer {
+    display: grid;
+    justify-items: start;
+    gap: var(--space-1);
+    margin-top: var(--space-2);
+  }
+  .studio-creator__value {
+    font: var(--text-ui);
+    color: var(--color-text-secondary);
+  }
   .studio-light-pin {
     position: absolute;
     transform: translate(-50%, -50%);

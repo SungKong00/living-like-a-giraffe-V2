@@ -446,21 +446,29 @@ export function SceneCaption(props) {
   )
 }
 
+// `size: 'stage'` fills a large area with one tall subject (a character
+// being made) instead of sitting above a property panel.
+const previewSizes = Object.freeze({
+  panel: [480, 248],
+  stage: [800, 1000],
+})
 export function ObjectPreview(props) {
   const o = options('ObjectPreview', props, {
     label: is.string().required,
     onOrbit: is.func(),
+    size: is.oneOf(Object.keys(previewSizes), 'panel'),
   })
   const hint = o.onOrbit && '드래그하거나 방향키를 눌러 모델을 돌려보세요.'
+  const [width, height] = previewSizes[o.size]
   const canvas = el('canvas', {
-    class: 'ui-object-preview',
+    class: cx('ui-object-preview', 'ui-object-preview--' + o.size),
     role: 'img',
     'aria-label': o.label,
     'aria-description': hint,
     title: hint,
     tabindex: o.onOrbit ? 0 : null,
-    width: 480,
-    height: 248,
+    width,
+    height,
     hidden: true,
   })
   if (!o.onOrbit) return canvas

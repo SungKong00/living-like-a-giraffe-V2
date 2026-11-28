@@ -25,7 +25,7 @@ import {
   TextInput,
   Toggle,
 } from './ds/index.js'
-import { giraffeProportionSection } from './giraffe-proportion-controls.js'
+import { lookSummary } from './studio-character-creator.js'
 import { clayMotionSection, hatchRow } from './clay-motion-controls.js'
 import { lightInspector } from './light-inspector.js'
 import { entityTypes } from './studio-entities.js'
@@ -1746,12 +1746,6 @@ function routeSection(c, editor, modelId) {
 }
 const n = (i) => i + 1 + '번'
 
-const modelStates = {
-  ready: null,
-  loading: '여는 중',
-  missing: '모델 없음',
-}
-
 function characterInspector(c, editor) {
   const set = (values) => editor.patch('characters', c.id, values)
   const preview = (values) =>
@@ -1760,10 +1754,7 @@ function characterInspector(c, editor) {
     )
   const at = (n, v) =>
     c.position.map((p, k) => (k === n ? ops.clampPosition(v) : p))
-  const library = editor.characterLibrary
   const modelId = editor.characterModel(c)
-  const model = library.models.find((m) => m.id === modelId)
-  const dimensions = editor.proportionDimensions(c.id)
   const state = editor.characterState(c)
   const effective = editor.characterMotion(c)
   const inherit = (key, subject) =>
@@ -1773,11 +1764,6 @@ function characterInspector(c, editor) {
       onReset: () => editor.inheritCharacter(c.id, key),
     }
   const placing = editor.view.placing === c.id
-  const modelOptions = library.models.map((m) => ({
-    value: m.id,
-    label: m.name,
-  }))
-  if (!model) modelOptions.push({ value: modelId ?? '', label: '없는 모델' })
   return [
     PanelHeader({
       eyebrow: '캐릭터',
@@ -1806,93 +1792,13 @@ function characterInspector(c, editor) {
         message:
           '캐릭터가 포인터를 따라갑니다. 놓을 방의 바닥을 클릭하세요. Esc를 누르면 지금 자리에 둡니다.',
       }),
-    PanelSection({
-      title: '모델',
-      meta: modelStates[state] ?? (model ? '관절 ' + model.joints + '개' : ''),
-      children: [
-        PropertyRow({
-          label: '모델',
-          children: [
-            Select({
-              label: '캐릭터 모델',
-              key: 'character-model',
-              size: 'sm',
-              value: modelId ?? '',
-              options: modelOptions,
-              onChange: (v) => editor.setCharacterModel(c.id, v),
-            }),
-          ],
-        }),
-        state === 'ready' &&
-          PropertyRow({
-            label: '얼굴',
-            children: [
-              muted(
-                {
-                  vertices: '점토 보호 · 모델의 정점 그룹',
-                  giraffe: '점토 보호 · 기린 머리 높이 기준',
-                }[editor.clayProtection(c.id)] ?? '점토 보호 없음',
-              ),
-            ],
-          }),
-        state === 'missing' &&
-          Callout({
-            tone: 'warning',
-            message:
-              '이 모델을 열 수 없습니다. 자료실에서 지워졌거나 파일이 손상되었습니다. 다른 모델을 고르세요.',
-          }),
-      ].filter(Boolean),
-    }),
-    c.route
-      ? PanelSection({
-          title: '동작',
-          meta: '경로를 걷는 중',
-          children: [
-            muted(
-              '경로가 있는 캐릭터는 제자리 동작 대신 아래 경로의 걷기와 지점별 동작을 합니다.',
-            ),
-          ],
-        })
-      : PanelSection({
-          title: '동작',
-          meta:
-            c.motion === undefined &&
-            c.speed === undefined &&
-            c.order === undefined
-              ? '월드 따름'
-              : '이 캐릭터만 따로',
-          children: [
-            ...motionRows(editor, {
-              prefix: '캐릭터',
-              key: 'character',
-              model: modelId,
-              motion: effective.motion,
-              order: effective.order,
-              inherited: c.motion === undefined,
-              override: inherit,
-              onMotion: (motion) => set({ motion }),
-              onOrder: (order) => set({ order }),
-            }),
-            PropertyRow({
-              label: '속도',
-              override: inherit('speed', '속도'),
-              children: [
-                Slider({
-                  label: '캐릭터 동작 속도',
-                  key: 'character-speed',
-                  min: 0.1,
-                  max: 3,
-                  step: 0.05,
-                  value: effective.speed,
-                  format: (v) => '×' + v.toFixed(2),
-                  onInput: (speed) => preview({ speed }),
-                  onCommit: (speed) => set({ speed }),
-                }),
-              ],
-            }),
-          ],
-        }),
-    routeSection(c, editor, modelId),
+    state === 'missing' &&
+      Callout({
+        tone: 'warning',
+        message:
+          '이 캐릭터의 모델을 열 수 없습니다. 자료실에서 지워졌거나 파일이 손상되었습니다. 생김새 편집에서 다른 종을 고르세요.',
+      }),
+    lookSummary(c, editor),
     PanelSection({
       title: '배치',
       children: [
@@ -1977,63 +1883,58 @@ function characterInspector(c, editor) {
             }),
           ],
         }),
-        PropertyRow({
-          label: '크기',
+      ],
+    }),
+    c.route
+      ? PanelSection({
+          title: '동작',
+          meta: '경로를 걷는 중',
           children: [
-            Slider({
-              label: '캐릭터 크기',
-              key: 'cscale',
-              min: 0.25,
-              max: 3,
-              step: 0.05,
-              value: c.scale,
-              // The model's default height is 100%.
-              format: (v) =>
-                Math.round(v * 100) +
-                '%' +
-                (model ? ' · ' + meters(v * model.height) : ''),
-              onInput: (scale) => preview({ scale }),
-              onCommit: (scale) => set({ scale }),
+            muted(
+              '경로가 있는 캐릭터는 제자리 동작 대신 아래 경로의 걷기와 지점별 동작을 합니다.',
+            ),
+          ],
+        })
+      : PanelSection({
+          title: '동작',
+          meta:
+            c.motion === undefined &&
+            c.speed === undefined &&
+            c.order === undefined
+              ? '월드 따름'
+              : '이 캐릭터만 따로',
+          children: [
+            ...motionRows(editor, {
+              prefix: '캐릭터',
+              key: 'character',
+              model: modelId,
+              motion: effective.motion,
+              order: effective.order,
+              inherited: c.motion === undefined,
+              override: inherit,
+              onMotion: (motion) => set({ motion }),
+              onOrder: (order) => set({ order }),
+            }),
+            PropertyRow({
+              label: '속도',
+              override: inherit('speed', '속도'),
+              children: [
+                Slider({
+                  label: '캐릭터 동작 속도',
+                  key: 'character-speed',
+                  min: 0.1,
+                  max: 3,
+                  step: 0.05,
+                  value: effective.speed,
+                  format: (v) => '×' + v.toFixed(2),
+                  onInput: (speed) => preview({ speed }),
+                  onCommit: (speed) => set({ speed }),
+                }),
+              ],
             }),
           ],
         }),
-      ],
-    }),
-    // Body proportions need the Riragi giraffe's joint layout.
-    dimensions?.length
-      ? giraffeProportionSection(
-          c.proportions,
-          (key, value) => editor.setCharacterProportion(c.id, key, value),
-          (key, value) => editor.setCharacterProportion(c.id, key, value, true),
-          dimensions,
-        )
-      : state === 'ready' &&
-        PanelSection({
-          title: '체형',
-          meta: '이 모델은 지원 안 함',
-          children: [
-            muted(
-              '목·머리·다리·몸통 비율은 리라지 점토 기린과 같은 관절 구성에서 조절합니다.',
-            ),
-          ],
-        }),
-    model?.wearables?.length
-      ? PanelSection({
-          title: '착용물',
-          meta: (c.wear?.length ?? 0) + '/' + model.wearables.length,
-          children: [
-            ...model.wearables.map((w) =>
-              Toggle({
-                label: w.label,
-                key: 'wear-' + w.id,
-                pressed: !!c.wear?.includes(w.id),
-                onChange: (on) => editor.setCharacterWear(c.id, w.id, on),
-              }),
-            ),
-            muted('체형을 바꾸면 착용물도 몸에 맞춰집니다.'),
-          ],
-        })
-      : null,
+    routeSection(c, editor, modelId),
     PanelSection({
       title: '관람',
       meta: c.page ? '페이지 연결' : '연결 없음',

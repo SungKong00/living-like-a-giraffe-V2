@@ -19,4 +19,4 @@
 ## 4. 문서와 검증
 
 - [x] 4.1 `docs/world/README.md` 의상 베이스 절에 핏 키를 웹에서 조절하는 조건(모프 타깃으로 남기기, `colorMaterials`)을 적는다. `docs/design-system/README.md` 표와 `web/AGENTS.md` 스튜디오 절을 갱신한다.
-- [ ] 4.2 브라우저 테스트의 캐릭터 추가 흐름을 만들기 화면에 맞게 고치고 `npm test`, `npm run build`, `npm run test:browser`를 통과한다.
+- [x] 4.2 브라우저 테스트의 캐릭터 추가 흐름을 만들기 화면에 맞게 고치고 `npm test`, `npm run build`, `npm run test:browser`를 통과한다.

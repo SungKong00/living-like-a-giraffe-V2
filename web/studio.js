@@ -22,6 +22,7 @@ import {
   toast,
   Popover,
   ObjectPreview,
+  Spinner,
   Dialog,
   Toolbar,
   ToolbarDivider,
@@ -33,6 +34,7 @@ import { aimShape, showLightPosition } from './light-inspector.js'
 import { entities as entityQueries, WORLD } from './studio-entities.js'
 import { outline as outlinePanel } from './studio-outline.js'
 import { inspectors, scopePath } from './studio-inspectors.js'
+import { creatorPanel, creatorStage } from './studio-character-creator.js'
 import { selectionPreview } from './selection-preview.js'
 import { openEditorScene } from './scene.js'
 import { Autosave } from './autosave.js'
@@ -204,6 +206,11 @@ export async function studio() {
     lightTool: 'move',
     // Character following the pointer until a floor click places it.
     placing: null,
+    // 캐릭터 만들기: `{ id, fresh }` while the stage shows that character
+    // alone; `fresh` until a new one is placed or cancelled.
+    creating: null,
+    // Open tab of the creator panel ('kind' · 'body' · 'wear').
+    creatorTab: 'kind',
     // Route being drawn: `{ id, base, added }`, the points clicked so far.
     routing: null,
     // The selected character walks its route from the start as a preview.
@@ -229,6 +236,7 @@ export async function studio() {
     syncRoute()
     updateStudioClay(clay, world, cast, shown, moving)
     projection?.invalidate()
+    stageProjection?.invalidate()
   }
   // The selected character's route shows its path and stands at the first
   // point until the editor plays it; the others keep walking.
@@ -475,7 +483,21 @@ export async function studio() {
   const properties = el('div')
   inspector.append(scope, portrait, properties)
   let projection
-  const viewport = el('div', { class: 'studio-viewport' }, view.host)
+  // 캐릭터 만들기 covers the scene with the character alone (see
+  // studio-character-creator.js); the canvas is kept across renders because
+  // its preview draws into it.
+  const stagePreview = ObjectPreview({
+    label: '만드는 캐릭터 미리보기',
+    size: 'stage',
+    onOrbit: (yaw, pitch) => stageProjection?.orbit(yaw, pitch),
+  })
+  const creator = el('section', {
+    class: 'studio-creator',
+    'aria-label': '캐릭터 만들기',
+    hidden: true,
+  })
+  let stageProjection
+  const viewport = el('div', { class: 'studio-viewport' }, view.host, creator)
   app.replaceChildren(
     el(
       'div',
@@ -595,6 +617,9 @@ export async function studio() {
     setLightPick(null)
     setPlacing(null)
     endRouting()
+    // Choosing something else ends 캐릭터 만들기; the character stays.
+    if (ui.creating && !(sel.type === 'character' && sel.id === ui.creating.id))
+      ui.creating = null
     if (selection.id !== sel.id || selection.type !== sel.type) {
       ui.routePlay = false
       canvas?.cancel()
@@ -683,8 +708,9 @@ export async function studio() {
   }
   const modelName = (id) =>
     characterLibrary.models.find((m) => m.id === id)?.name
-  // Adds a character of `model` and lets it follow the pointer until a
-  // click on a floor places it. Escape leaves it on the free spot it got.
+  // Adds a character of `model` on a free spot of `room` and opens 캐릭터
+  // 만들기 for it. Its look comes first; finishCreating('place') then lets it
+  // follow the pointer until a click on a floor places it.
   function addCharacter(
     model = characterLibrary.fallback,
     room = targetRoom(),
@@ -702,7 +728,37 @@ export async function studio() {
       if (info) ops.selectCharacterModel(d, added, model, characterLibrary)
     })
     select({ type: 'character', id }, { frame: true })
-    setPlacing(id)
+    ui.creating = { id, fresh: true }
+    ui.creatorTab = 'kind'
+    render()
+  }
+  /** Opens 캐릭터 만들기 for a placed character, on tab `tab`. */
+  function openCreator(id, tab = 'kind') {
+    select({ type: 'character', id })
+    ui.creating = { id, fresh: false }
+    ui.creatorTab = tab
+    render()
+  }
+  /**
+   * Leaves 캐릭터 만들기: 'place' lets the character follow the pointer,
+   * 'done' keeps it where it is and 'cancel' removes a new one.
+   */
+  function finishCreating(action) {
+    const at = ui.creating
+    if (!at) return
+    ui.creating = null
+    if (action === 'cancel' && at.fresh) {
+      change((d) => ops.deleteCharacter(d, at.id))
+      select(null)
+      notify('만들던 캐릭터를 지웠습니다.', true)
+      return
+    }
+    if (action === 'place') {
+      select({ type: 'character', id: at.id }, { frame: true })
+      setPlacing(at.id)
+      return
+    }
+    render()
   }
   function setPlacing(id) {
     if (ui.placing === id) return
@@ -1145,12 +1201,27 @@ export async function studio() {
     setCharacterWear: (id, wear, on) =>
       change((d) => ops.setWear(d, id, wear, on)),
     setCharacterProportion(id, key, value, temporary = false) {
-      const edit = (layout) => {
-        const c = ops.find(layout, 'characters', id)
-        c.proportions ??= {}
-        c.proportions[key] = value
-      }
+      const edit = (d) => ops.setProportion(d, id, key, value)
       temporary ? preview(edit) : change(edit)
+    },
+    resetProportions: (id) =>
+      change((d) => delete ops.find(d, 'characters', id).proportions),
+    setWearColor(id, wear, color, temporary = false) {
+      const edit = (d) => ops.setWearColor(d, id, wear, color)
+      temporary ? preview(edit) : change(edit)
+    },
+    setWearFit(id, wear, key, value, temporary = false) {
+      const edit = (d) => ops.setWearFit(d, id, wear, key, value)
+      temporary ? preview(edit) : change(edit)
+    },
+    get creating() {
+      return ui.creating
+    },
+    openCreator,
+    finishCreating,
+    setCreatorTab(tab) {
+      ui.creatorTab = tab
+      render()
     },
     inheritCharacter,
     addCharacter,
@@ -1233,6 +1304,39 @@ export async function studio() {
     if (inTree && current && document.activeElement !== current) current.focus()
   }
   let outlineSelection = ''
+  let stageKey = ''
+  function renderStage() {
+    const key = JSON.stringify(ui.creating)
+    if (key === stageKey) return
+    stageKey = key
+    creator.hidden = !ui.creating
+    // The stage covers the scene's controls; the scene itself keeps
+    // drawing, since the stage preview renders its meshes (an inert host
+    // would pause it).
+    for (const child of view.host.children) child.inert = !!ui.creating
+    if (!ui.creating) return creator.replaceChildren()
+    const { steps, actions } = creatorStage(editor)
+    creator.replaceChildren(
+      ...(steps ? [el('div', { class: 'studio-creator__steps' }, steps)] : []),
+      el(
+        'div',
+        { class: 'studio-creator__preview' },
+        stagePreview,
+        // Shown until the character's model is drawn on the stage.
+        el(
+          'p',
+          { class: 'studio-creator__loading' },
+          Spinner('캐릭터를 여는 중'),
+          '캐릭터를 여는 중…',
+        ),
+      ),
+      Toolbar({
+        label: '캐릭터 만들기 동작',
+        className: 'studio-creator__bar',
+        children: actions,
+      }),
+    )
+  }
   function renderInspector() {
     const key = JSON.stringify([
       selection,
@@ -1247,13 +1351,17 @@ export async function studio() {
       ui.routePlay,
       ui.clayDetail,
       ui.lightTool,
+      ui.creating,
+      ui.creatorTab,
     ])
     if (key === inspectorKey) return
     inspectorKey = key
-    scope.replaceChildren(...scopePath(editor))
+    scope.replaceChildren(...(ui.creating ? [] : scopePath(editor)))
     scope.hidden = !scope.childElementCount
     renderKeepingFocus(properties, () =>
-      inspectors[selection.type](entities.find(selection), editor),
+      ui.creating
+        ? creatorPanel(entities.find(selection), editor)
+        : inspectors[selection.type](entities.find(selection), editor),
     )
     if (ui.focus) {
       const field = properties.querySelector('[data-key="' + ui.focus + '"]')
@@ -1269,7 +1377,17 @@ export async function studio() {
     // Wait a frame so a Tab keypress finishes moving focus before rebuilding.
     frame = requestAnimationFrame(() => {
       renderOutline()
-      projection?.select(entities.modelRoot(selection), selection)
+      renderStage()
+      // The panel's small portrait rests while the stage shows the character.
+      projection?.select(
+        ui.creating ? null : entities.modelRoot(selection),
+        selection,
+      )
+      const making = ui.creating && { type: 'character', id: ui.creating.id }
+      stageProjection?.select(
+        making ? entities.modelRoot(making) : null,
+        making || null,
+      )
       syncRoute()
       renderInspector()
       undoButton.disabled = !history.canUndo
@@ -1305,6 +1423,7 @@ export async function studio() {
       if (ui.lightPick) return setLightPick(null)
       if (ui.routing) return cancelRoute()
       if (ui.placing) return setPlacing(null)
+      if (ui.creating && !typing) return finishCreating('done')
       if (canvas?.cancel()) return
       if (!typing) select(null)
       return
@@ -1562,6 +1681,11 @@ export async function studio() {
     world,
     portrait,
     () => selection?.type === 'character' && cast.playing(selection.id),
+  )
+  stageProjection = selectionPreview(
+    world,
+    stagePreview,
+    () => !!ui.creating && cast.playing(ui.creating.id),
   )
   canvas = attachCanvas(world, view, hooks)
   render()
