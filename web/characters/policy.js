@@ -45,10 +45,89 @@ export function levelFor(pixelsPerMetre, now = 0) {
  * characters are drawn at the reduced level their size on screen allows;
  * without, always as the original (the studio's editing scene).
  */
-export function screenPolicy(world, { lods = false } = {}) {
+export function screenPolicy(world, { lods = false, budget = false } = {}) {
   return Object.freeze({
     shows: (place, reach) => world.onScreen(place, reach),
     idleCheck: 1000 / IDLE_CHECKS_PER_SECOND,
+    detail: lods && budget ? detailAllocation() : null,
     level: (now) => (lods ? levelFor(world.pixelsPerMetre(), now) : 0),
   })
+}
+
+// Reference height used to express the established 8/30 px per metre
+// thresholds in character pixels. Actual characters may be taller or shorter.
+const DETAIL_REFERENCE = 3.82
+const DETAIL_BUDGET = Object.freeze({
+  slots: 3,
+  exchangeGain: 1.15,
+  holdMs: 300,
+  sampleMs: 100,
+})
+
+/** Keep existing winners through small camera moves, without pinning a winner
+ * that left the screen. Works only on detail selection, never animation. */
+export function detailAllocation({
+  slots,
+  exchangeGain,
+  holdMs,
+  sampleMs,
+} = DETAIL_BUDGET) {
+  let previous = -Infinity
+  let levels = new Map()
+  let awarded = new Set()
+  let candidate = new Map()
+  let pending = null
+  return {
+    step(now, read) {
+      if (now - previous < sampleMs) return null
+      previous = now
+      const next = new Map()
+      const list = []
+      const byId = new Map()
+      for (const { id, pixels, centre, visible } of read()) {
+        // Preserve the size hysteresis independently of the final slot result.
+        const natural = levelFor(pixels / DETAIL_REFERENCE, levels.get(id) ?? 1)
+        next.set(id, natural)
+        if (!visible || natural !== 0) continue
+        const score = pixels * (1 - 0.16 * Math.min(1, centre))
+        const first = candidate.get(id) ?? now
+        byId.set(id, first)
+        list.push({ id, score, first })
+      }
+      levels = next
+      candidate = byId
+      list.sort((a, b) => b.score - a.score || a.id.localeCompare(b.id))
+      const winners = list.filter((item) => awarded.has(item.id))
+      awarded = new Set(winners.map((item) => item.id))
+      for (const item of list) {
+        if (awarded.size >= slots) break
+        if (now - item.first >= holdMs) awarded.add(item.id)
+      }
+      const weakest = list.filter((item) => awarded.has(item.id)).at(-1)
+      const strongest = list.find((item) => !awarded.has(item.id))
+      if (
+        awarded.size === slots &&
+        weakest &&
+        strongest &&
+        strongest.score >= weakest.score * exchangeGain
+      ) {
+        if (
+          pending?.incoming !== strongest.id ||
+          pending?.outgoing !== weakest.id
+        )
+          pending = { incoming: strongest.id, outgoing: weakest.id, since: now }
+        if (now - pending.since >= holdMs) {
+          awarded.delete(weakest.id)
+          awarded.add(strongest.id)
+          pending = null
+        }
+      } else pending = null
+      return new Map(
+        [...levels].map(([id, l]) => [
+          id,
+          awarded.has(id) ? 0 : Math.max(1, l),
+        ]),
+      )
+    },
+  }
 }

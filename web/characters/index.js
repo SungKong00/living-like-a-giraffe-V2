@@ -40,13 +40,37 @@ export function characterLayer(
   const view = characterView(world, { standIn, shadows })
   const cast = characterCast(world, assets, policy, { onRoute })
   world.keepDrawing(cast.animating)
-  // One reduced level for the whole scene, chosen again when the zoom moves.
+  // The editor owns selection detail; the visitor optionally owns a small
+  // shared budget. Neither path recreates a model or touches the cast clock.
   let level = policy.level(0)
+  let allocated = new Map()
+  const applyLevel = (entry) =>
+    view.setLevel(
+      entry,
+      policy.detail ? (allocated.get(entry.id) ?? Math.max(1, level)) : level,
+    )
   const leveled = world.scene.onBeforeRenderObservable.add(() => {
-    const next = policy.level(level)
-    if (next === level) return
-    level = next
-    for (const entry of cast.entries()) view.setLevel(entry, level)
+    if (policy.detail) {
+      const next = policy.detail.step(performance.now(), () => {
+        const project = world.characterProjection()
+        const candidates = []
+        for (const entry of cast.entries()) {
+          if (!entry.file || !entry.parts.size) continue
+          candidates.push({
+            id: entry.id,
+            ...project(entry.root.getAbsolutePosition(), entry.detailHeight),
+          })
+        }
+        return candidates
+      })
+      if (!next) return
+      allocated = next
+    } else {
+      const next = policy.level(level)
+      if (next === level) return
+      level = next
+    }
+    for (const entry of cast.entries()) applyLevel(entry)
   })
   world.scene.onDisposeObservable.addOnce(() =>
     world.scene.onBeforeRenderObservable.remove(leveled),
@@ -75,15 +99,19 @@ export function characterLayer(
         }
         if (!entry) {
           entry = cast.add(c.id, view.spawn(c, slot?.file, container, m))
-          view.setLevel(entry, level)
+          applyLevel(entry)
         }
         view.place(entry, c, m)
+        const { neck = 1, legs = 1, body = 1, head = 1 } = c.proportions ?? {}
+        const height = characterHeight(c, m)
+        // Approximate standing coverage without refreshing skinned bounds.
+        entry.detailHeight = height * (.42 * neck + .28 * legs + .20 * body + .10 * head)
         cast.perform(
           entry,
           c,
           m,
           characterMotion(layout, c),
-          characterHeight(c, m),
+          height,
         )
       }
     },
@@ -127,7 +155,12 @@ export function characterLayer(
     /** True when clay keeps the character's face by the giraffe rule. */
     head: (id) => !!cast.get(id)?.head,
     /** How many characters there are and how many compute a pose each frame. */
-    stats: cast.stats,
+    stats: () => ({
+      ...cast.stats(),
+      ...(policy.detail
+        ? { original: [...allocated.values()].filter((v) => v === 0).length }
+        : {}),
+    }),
     /** True while the character is playing a clip (for tests and the inspector). */
     playing: cast.playing,
   })

@@ -14,7 +14,7 @@ export function visitorCharacters(world, state, { onPage } = {}) {
     standIn: false,
     shadows: true,
     // Small on screen, a character is drawn at a reduced level.
-    policy: screenPolicy(world, { lods: true }),
+    policy: screenPolicy(world, { lods: true, budget: true }),
     onLoad() {
       layer.update(state.layout)
       world.wake()

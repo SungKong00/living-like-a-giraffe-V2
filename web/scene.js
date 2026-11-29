@@ -728,6 +728,23 @@ async function openScene(
       styledExtra.add(material)
       illumination?.style(material)
     },
+    /** Approximate standing coverage for the visitor's orthographic view. */
+    characterProjection() {
+      const matrix = camera.getViewMatrix()
+      const w = Math.max(.001, camera.orthoRight)
+      const h = Math.max(.001, camera.orthoTop)
+      const ppm = engine.getRenderHeight(true) / (2 * h)
+      return (position, height) => {
+        const at = Vector3.TransformCoordinates(position, matrix)
+        const y = at.y + height * matrix.m[5] / 2
+        return {
+          pixels: height * ppm,
+          centre: Math.hypot(at.x / w, y / h),
+          visible: Math.abs(at.x) <= w + height * .22 &&
+            Math.abs(y) <= h + height * .6,
+        }
+      }
+    },
     /** How many CSS pixels a metre of the world covers on screen. */
     pixelsPerMetre: () =>
       view.canvas.clientHeight / Math.max(1e-6, 2 * camera.orthoTop),
