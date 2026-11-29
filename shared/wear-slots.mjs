@@ -2,8 +2,11 @@
 // A wearable has a category (the list it is picked from), the areas of the
 // body it covers and other wearables it never goes with. Wearing one takes
 // off every worn wearable that shares an area or excludes it either way, so
-// "one top at a time" follows from tops sharing the torso by default, and a
-// suit top that already holds a shirt and tie can cover the neck as well.
+// "one top at a time" follows from tops sharing the torso by default.
+// Outerwear is made in one piece with what shows under it (an overshirt with
+// its tee, a suit top with its shirt), so by default it covers the torso too
+// and putting it on takes the top off. A suit top whose tie is part of it
+// covers the neck as well.
 //
 // The model says so with custom properties on the wearable's node
 // (`wearCategory`, `wearAreas`, `wearExcludes`, comma separated); wearables
@@ -12,7 +15,7 @@
 export const wearCategories = Object.freeze([
   { id: 'top', label: '상의', areas: ['torso'] },
   { id: 'bottom', label: '하의', areas: ['legs'] },
-  { id: 'outer', label: '외투', areas: ['outer'] },
+  { id: 'outer', label: '외투', areas: ['outer', 'torso'] },
   // Accessories cover only themselves unless they name an area.
   { id: 'accessory', label: '액세서리', areas: null },
 ])
@@ -22,10 +25,10 @@ const byId = new Map(wearCategories.map((c) => [c.id, c]))
 const known = Object.freeze({
   'ivory-shirt': { category: 'top' },
   'crew-tee': { category: 'top' },
-  'navy-blazer': { category: 'outer' },
-  // An overshirt carries the tee showing under it.
-  'blue-overshirt': { category: 'outer', areas: ['outer', 'torso'] },
-  // The suit top holds its shirt and tie.
+  // The first suit's jacket was cut to go over its separate shirt.
+  'navy-blazer': { category: 'outer', areas: ['outer'] },
+  'blue-overshirt': { category: 'outer' },
+  // The suit top holds its tie as well.
   'navy-suit': { category: 'outer', areas: ['outer', 'torso', 'neck'] },
   'navy-slacks': { category: 'bottom' },
   slacks: { category: 'bottom' },

@@ -193,6 +193,12 @@ test('옷을 입히면 영역이 겹치거나 함께 못 입는 옷만 벗긴다
     wearSlot('cap', { wearCategory: 'accessory', wearAreas: 'head, ears' }),
     { category: 'accessory', areas: ['head', 'ears'], excludes: [] },
   )
+  // Outerwear is made with its inner layer: a new one takes the top off.
+  assert.deepEqual(wearSlot('new-coat', { wearCategory: 'outer' }).areas, [
+    'outer',
+    'torso',
+  ])
+  assert.deepEqual(wearSlot('navy-blazer').areas, ['outer'])
   assert.deepEqual(wearSlot('mystery'), {
     category: 'accessory',
     areas: ['mystery'],
