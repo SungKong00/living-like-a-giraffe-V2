@@ -255,6 +255,13 @@ try {
   await checkCharacterRoute(page, origin)
   await checkRouteTerrain(page, origin, tree)
   await tree('월드').click()
+  // Lights show their scene pin only once chosen in the outline.
+  await assert.rejects(
+    page
+      .getByRole('button', { name: '조명 · Large_softbox', exact: true })
+      .waitFor({ timeout: 500 }),
+  )
+  await tree('Large_softbox').click()
   await checkLightHandles(page, origin, 'Large_softbox', true)
   await tree('Large_softbox').click()
   const output = page.getByLabel('정확한 조명 출력')
