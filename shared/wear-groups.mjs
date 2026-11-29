@@ -4,6 +4,9 @@ import { slotted } from './wear-slots.mjs'
 // label here to appear, and secondary slots still apply to fitting conflicts.
 const labels = new Map([
   ['head', '모자 · 머리 장식'],
+  ['hair', '가발'],
+  ['face-hair', '수염'],
+  ['horn', '뿔 장식'],
   ['eyes', '안경'],
   ['ears', '귀 장식 · 헤드셋'],
   ['neck', '목 장식'],
