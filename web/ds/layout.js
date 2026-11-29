@@ -290,11 +290,18 @@ export function FileList(props) {
 }
 
 /**
- * A short ordered list the operator edits in place: every row holds the
- * same control and the same row menu (move up, move down, duplicate,
- * remove), and an add menu appends to the end. The list owns how rows move
- * and how many fit; the view only turns the values it gets back into its
- * own format. `marker: 'shuffle'` says the order does not matter.
+ * A short ordered list the operator edits in place. Every row has the same
+ * drag handle and delete button: drag a row by its handle to insert it at
+ * another place (Esc cancels), or press ↑/↓ on the handle to move it one
+ * place. An add menu appends to the end. The list owns how rows move and how
+ * many fit; `onChange(next, op)` gives the new values and the operation —
+ * `{ type: 'move', from, to }`, `{ type: 'remove', index }` or
+ * `{ type: 'add', value }` — so a view either stores the list or sends the
+ * operation to its own command.
+ *
+ * A row is one `control`, or a `title` line above several `children` rows
+ * when each item has settings of its own. `name` names a row for its
+ * buttons. `marker: 'shuffle'` says the order does not matter.
  */
 export function OrderedList(props) {
   const o = options('OrderedList', props, {
@@ -310,64 +317,165 @@ export function OrderedList(props) {
   const items = o.items.map((item) =>
     options('OrderedList.item', item, {
       value: is.any(),
-      control: is.node().required,
+      name: is.string(),
+      control: is.node(),
+      title: is.string(),
+      children: is.children(),
     }),
+  )
+  const titled = items.some((i) => i.title !== undefined)
+  invariant(
+    items.every((i) =>
+      titled
+        ? i.title !== undefined && !i.control
+        : i.control && !i.children.length,
+    ),
+    'OrderedList',
+    '항목은 모두 control 하나를 갖거나, 모두 title과 children을 갖습니다.',
   )
   const values = items.map((i) => i.value)
   const full = values.length >= o.limit
-  const change = (edit) => {
+  const keyOf = (i, part) => o.key && o.key + '-' + i + '-' + part
+  const emit = (op) => {
     const next = [...values]
-    edit(next)
-    o.onChange(next)
+    if (op.type === 'move') next.splice(op.to, 0, ...next.splice(op.from, 1))
+    if (op.type === 'remove') next.splice(op.index, 1)
+    if (op.type === 'add') next.push(op.value)
+    o.onChange(next, op)
   }
-  const move = (from, to) =>
-    change((next) => next.splice(to, 0, ...next.splice(from, 1)))
-  const rows = items.map((item, i) => {
+  // The view re-renders after a move; giving the focused handle the key of
+  // its new place keeps focus on the row that moved.
+  const move = (handle, from, to) => {
+    if (to === from || to < 0 || to >= items.length) return
+    if (o.key) handle.dataset.key = keyOf(to, 'handle')
+    emit({ type: 'move', from, to })
+  }
+  const list = el('ol', {
+    class: 'ui-ordered-list__items',
+    'aria-label': o.label,
+  })
+  const rows = []
+
+  function drag(e, from) {
+    if (e.button !== 0) return
+    e.preventDefault()
+    const handle = e.currentTarget
+    handle.focus({ preventScroll: true })
+    handle.setPointerCapture(e.pointerId)
+    const row = rows[from]
+    const startY = e.clientY
+    const rects = rows.map((r) => r.getBoundingClientRect())
+    let slot = from
+    list.classList.add('ui-ordered-list__items--dragging')
+    row.classList.add('ui-ordered-list__item--lifted')
+    // A line in the gap the row would drop into; none where it already is.
+    const mark = () => {
+      const moved = slot !== from && slot !== from + 1
+      rows.forEach((r, k) => {
+        r.classList.toggle(
+          'ui-ordered-list__item--drop-before',
+          moved && k === slot,
+        )
+        r.classList.toggle(
+          'ui-ordered-list__item--drop-after',
+          moved && slot === rows.length && k === rows.length - 1,
+        )
+      })
+    }
+    const follow = (ev) => {
+      row.style.transform = 'translateY(' + (ev.clientY - startY) + 'px)'
+      const at = rects.findIndex((r) => ev.clientY < r.top + r.height / 2)
+      slot = at < 0 ? rects.length : at
+      mark()
+    }
+    // Ends the drag; `to` is where the row goes, or null when cancelled.
+    const end = (to) => {
+      handle.removeEventListener('pointermove', follow)
+      handle.removeEventListener('pointerup', drop)
+      handle.removeEventListener('pointercancel', cancel)
+      handle.removeEventListener('keydown', escape)
+      row.style.transform = ''
+      list.classList.remove('ui-ordered-list__items--dragging')
+      row.classList.remove('ui-ordered-list__item--lifted')
+      slot = from
+      mark()
+      if (to !== null) move(handle, from, to)
+    }
+    const drop = () => end(slot > from ? slot - 1 : slot)
+    const cancel = () => end(null)
+    const escape = (ev) => {
+      if (ev.key !== 'Escape') return
+      ev.preventDefault()
+      ev.stopPropagation()
+      cancel()
+    }
+    handle.addEventListener('pointermove', follow)
+    handle.addEventListener('pointerup', drop)
+    handle.addEventListener('pointercancel', cancel)
+    handle.addEventListener('keydown', escape)
+  }
+
+  items.forEach((item, i) => {
     const n = i + 1
-    const trigger = IconButton({
-      icon: 'more',
-      label: o.label + ' ' + n + '번 메뉴',
+    const name = item.name ?? o.label + ' ' + n + '번'
+    let handle
+    if (items.length > 1) {
+      handle = IconButton({
+        icon: 'grip',
+        label: name + ' 순서 옮기기',
+        size: 'sm',
+        key: keyOf(i, 'handle'),
+      })
+      handle.classList.add('ui-ordered-list__handle')
+      handle.addEventListener('pointerdown', (e) => drag(e, i))
+      handle.addEventListener('keydown', (e) => {
+        const step = { ArrowUp: -1, ArrowDown: 1 }[e.key]
+        if (!step || e.altKey || e.metaKey || e.ctrlKey || e.shiftKey) return
+        e.preventDefault()
+        move(handle, i, i + step)
+      })
+    } else {
+      // A lone row keeps the handle's column so it does not shift once a
+      // second row arrives.
+      handle = el('span', {
+        class: 'ui-ordered-list__handle-space',
+        'aria-hidden': 'true',
+      })
+    }
+    const remove = IconButton({
+      icon: 'delete',
+      label: name + ' 삭제',
       size: 'sm',
-      key: o.key && o.key + '-' + i + '-menu',
+      key: keyOf(i, 'delete'),
+      onClick: () => emit({ type: 'remove', index: i }),
     })
-    return el(
-      'li',
-      { class: 'ui-ordered-list__item' },
-      el(
-        'span',
-        { class: 'ui-ordered-list__marker', 'aria-hidden': 'true' },
-        o.marker === 'number' ? String(n) : Icon('shuffle', 'xs'),
-      ),
-      item.control,
-      Menu({
-        trigger,
-        label: o.label + ' ' + n + '번',
-        items: [
-          i > 0 && {
-            label: '위로 옮기기',
-            icon: 'arrow-up',
-            onSelect: () => move(i, i - 1),
-          },
-          i < items.length - 1 && {
-            label: '아래로 옮기기',
-            icon: 'arrow-down',
-            onSelect: () => move(i, i + 1),
-          },
-          {
-            label: '복제',
-            icon: 'copy',
-            disabled: full,
-            onSelect: () => change((next) => next.splice(i + 1, 0, values[i])),
-          },
-          {
-            label: '빼기',
-            icon: 'delete',
-            danger: true,
-            onSelect: () => change((next) => next.splice(i, 1)),
-          },
-        ].filter(Boolean),
-      }).element,
-    )
+    const row = titled
+      ? el(
+          'li',
+          { class: 'ui-ordered-list__item ui-ordered-list__item--titled' },
+          el(
+            'div',
+            { class: 'ui-ordered-list__header' },
+            handle,
+            el('span', { class: 'ui-ordered-list__title' }, item.title),
+            remove,
+          ),
+          el('div', { class: 'ui-ordered-list__body' }, ...item.children),
+        )
+      : el(
+          'li',
+          { class: 'ui-ordered-list__item' },
+          handle,
+          el(
+            'span',
+            { class: 'ui-ordered-list__marker', 'aria-hidden': 'true' },
+            o.marker === 'number' ? String(n) : Icon('shuffle', 'xs'),
+          ),
+          item.control,
+          remove,
+        )
+    rows.push(row)
+    list.append(row)
   })
   let add = null
   if (o.add) {
@@ -399,7 +507,7 @@ export function OrderedList(props) {
               heading: s.heading,
               items: s.items.map((entry) => ({
                 label: entry.label,
-                onSelect: () => change((next) => next.push(entry.value)),
+                onSelect: () => emit({ type: 'add', value: entry.value }),
               })),
             })),
         }).element
@@ -407,13 +515,7 @@ export function OrderedList(props) {
   return el(
     'div',
     { class: 'ui-ordered-list' },
-    rows.length
-      ? el(
-          'ol',
-          { class: 'ui-ordered-list__items', 'aria-label': o.label },
-          ...rows,
-        )
-      : el('p', { class: 'ui-ordered-list__empty' }, o.empty),
+    rows.length ? list : el('p', { class: 'ui-ordered-list__empty' }, o.empty),
     add,
   )
 }
