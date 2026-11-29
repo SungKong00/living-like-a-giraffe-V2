@@ -71,8 +71,7 @@ export function lightInspector(
       onReset: () => resetField(field),
     }
   function shapeSlider(label, prop, min, max, suffix, factor = 1) {
-    const update = (fn, value) =>
-      fn({ shape: { ...shape, [prop]: value / factor } })
+    const update = (fn, value) => fn({ shape: { [prop]: value / factor } })
     return property(
       label,
       Slider({
@@ -97,7 +96,7 @@ export function lightInspector(
       max: 100,
       step: 0.1,
       value: shape[prop],
-      onCommit: (v) => set({ shape: { ...shape, [prop]: v } }),
+      onCommit: (v) => set({ shape: { [prop]: v } }),
     })
   const place = (mode, label) =>
     Button({

@@ -323,6 +323,19 @@ export function removeRoutePoint(layout, id, index) {
   c.route.points = c.route.points.filter((_, i) => i !== index)
   if (index === 0) rebase(c, c.route.points[0].at)
 }
+/**
+ * Changes fields of a point's stop; an undefined value removes the field and
+ * a stop left without a motion drops its repeat. Merging into the draft (not
+ * the panel's copy) keeps two quick edits, such as repeat then wait.
+ */
+export function patchRouteStop(layout, id, index, values) {
+  const stop = find(layout, 'characters', id)?.route?.points[index]?.stop
+  if (!stop) return
+  for (const [key, value] of Object.entries(values))
+    if (value === undefined) delete stop[key]
+    else stop[key] = value
+  if (stop.motion == null) delete stop.repeat
+}
 /** Makes a route point a stop with these values, or a passed point (null). */
 export function setRouteStop(layout, id, index, stop) {
   const c = find(layout, 'characters', id)

@@ -1468,13 +1468,9 @@ function routePointRows(c, editor, modelId, p, i) {
   const n = i + 1
   const stop = p.stop
   const key = 'route-' + i
-  // A stop with nothing set is still a stop: it turns on the spot.
-  const setStop = (values) => {
-    const next = { ...stop, ...values }
-    for (const k of Object.keys(next)) if (next[k] === undefined) delete next[k]
-    if (next.motion == null) delete next.repeat
-    editor.setRouteStop(c.id, i, next)
-  }
+  // A stop with nothing set is still a stop: it turns on the spot. Only the
+  // changed fields go out; the panel's `stop` may be a frame old.
+  const setStop = (values) => editor.patchRouteStop(c.id, i, values)
   const rows = [
     PropertyRow({
       label: '할 일',

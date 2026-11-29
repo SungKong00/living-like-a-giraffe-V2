@@ -324,6 +324,11 @@ try {
     await page.getByLabel('조명 이름').waitFor()
   }
   await addLight('면광원')
+  // Width then height through Tab: the second commit comes from a panel a
+  // frame old and must not undo the first.
+  const width = page.getByLabel('면광원 폭')
+  await width.fill('2.5')
+  await width.press('Tab')
   const height = page.getByLabel('면광원 높이')
   await height.fill('3.5')
   await height.press('Tab')
@@ -332,6 +337,7 @@ try {
   let authored = await (
     await page.request.get(origin + '/api/admin/draft')
   ).json()
+  assert.equal(authored.layout.lights[0].shape.width, 2.5)
   assert.equal(authored.layout.lights[0].shape.height, 3.5)
   assert.equal(authored.layout.lights[0].enabled, false)
   await page.getByRole('button', { name: '조명 삭제' }).click()

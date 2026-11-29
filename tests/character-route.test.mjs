@@ -305,6 +305,24 @@ test('경로 편집 연산은 첫 지점을 옮기면 캐릭터를 옮기고 나
   assert.equal(c.route, undefined)
 })
 
+test('멈춤 설정은 바꾼 값만 초안에 합쳐 연달아 고친 값을 모두 지킨다', () => {
+  const layout = draft(character())
+  const c = layout.characters[0]
+  ops.setRoute(layout, c.id, square())
+  ops.setRouteStop(layout, c.id, 1, { wait: 1 })
+  // The panel sends motion, then repeat, then wait from one stale render.
+  ops.patchRouteStop(layout, c.id, 1, { motion: WAVE })
+  ops.patchRouteStop(layout, c.id, 1, { repeat: 2 })
+  ops.patchRouteStop(layout, c.id, 1, { wait: undefined })
+  assert.deepEqual(c.route.points[1].stop, { motion: WAVE, repeat: 2 })
+  // Without a motion there is nothing to repeat.
+  ops.patchRouteStop(layout, c.id, 1, { motion: undefined })
+  assert.deepEqual(c.route.points[1].stop, {})
+  // A passed point has no stop to change.
+  ops.patchRouteStop(layout, c.id, 2, { wait: 3 })
+  assert.equal(c.route.points[2].stop, undefined)
+})
+
 test('경로 지점 순서를 바꾸면 지점은 자리와 할 일을 지키고 새 첫 지점에 캐릭터가 선다', () => {
   const layout = draft(character())
   const c = layout.characters[0]

@@ -175,7 +175,18 @@ export async function studio() {
           source,
           values?.shape ? { rotation: values.shape.rotation } : values,
         )
-      else Object.assign(ops.find(d, 'lights', id), values)
+      else {
+        // Shape fields arrive one at a time from a panel that may be a frame
+        // old, so they merge into the draft's shape (width then height
+        // keeps both).
+        const light = ops.find(d, 'lights', id)
+        Object.assign(
+          light,
+          values?.shape
+            ? { ...values, shape: { ...light.shape, ...values.shape } }
+            : values,
+        )
+      }
     }
     if (!temporary) return change(edit)
     // This layout is a disposable copy. Dragging never writes into history.
@@ -1295,6 +1306,8 @@ export async function studio() {
     },
     setRouteStop: (id, index, stop) =>
       change((d) => ops.setRouteStop(d, id, index, stop)),
+    patchRouteStop: (id, index, values) =>
+      change((d) => ops.patchRouteStop(d, id, index, values)),
     removeRoutePoint: (id, index) =>
       change((d) => ops.removeRoutePoint(d, id, index)),
     reorderRoutePoint: (id, from, to) =>
