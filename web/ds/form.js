@@ -483,6 +483,29 @@ export function RadioCards(props) {
   )
 }
 
+function choiceThumbnail(load) {
+  const img = el('img', { alt: '', hidden: true })
+  const placeholder = el('span', {}, Icon('preview', 'sm'))
+  const slot = el(
+    'span',
+    { class: 'ui-choice-list__thumbnail', 'aria-hidden': 'true' },
+    placeholder,
+    img,
+  )
+  img.addEventListener('load', () => {
+    img.hidden = false
+    placeholder.hidden = true
+  })
+  // Let the row appear immediately, even if its model cannot be read.
+  Promise.resolve()
+    .then(load)
+    .then((src) => {
+      if (src) img.src = src
+    })
+    .catch(() => {})
+  return slot
+}
+
 /**
  * Rows to pick one (`multiple: false`, radios) or several (checkboxes) of,
  * each with a name and a detail line. `note` is a warning about what picking
@@ -492,6 +515,7 @@ export function RadioCards(props) {
 export function ChoiceList(props) {
   const o = options('ChoiceList', props, {
     label: is.string().required,
+    heading: is.boolean(),
     items: is.array().required,
     multiple: is.boolean(),
     key: is.string(),
@@ -504,6 +528,7 @@ export function ChoiceList(props) {
       role: o.multiple ? 'group' : 'radiogroup',
       'aria-label': o.label,
     },
+    o.heading ? el('h4', { class: 'ui-choice-list__heading' }, o.label) : null,
     ...o.items.map((item) => {
       const i = options('ChoiceList.item', item, {
         value: is.string().required,
@@ -511,12 +536,16 @@ export function ChoiceList(props) {
         detail: is.string(),
         note: is.string(),
         selected: is.boolean(),
+        thumbnail: is.func(),
       })
       return el(
         'button',
         {
           type: 'button',
-          class: 'ui-choice-list__item',
+          class: cx(
+            'ui-choice-list__item',
+            i.thumbnail && 'ui-choice-list__item--pictured',
+          ),
           role: o.multiple ? 'checkbox' : 'radio',
           'aria-checked': String(!!i.selected),
           'data-key': o.key && o.key + ':' + i.value,
@@ -527,11 +556,16 @@ export function ChoiceList(props) {
           { class: 'ui-choice-list__mark', 'aria-hidden': 'true' },
           i.selected ? Icon('check', 'xs') : null,
         ),
-        el('span', { class: 'ui-choice-list__label' }, i.label),
-        i.detail
-          ? el('span', { class: 'ui-choice-list__detail' }, i.detail)
-          : null,
-        i.note ? el('span', { class: 'ui-choice-list__note' }, i.note) : null,
+        i.thumbnail ? choiceThumbnail(i.thumbnail) : null,
+        el(
+          'span',
+          { class: 'ui-choice-list__copy' },
+          el('span', { class: 'ui-choice-list__label' }, i.label),
+          i.detail
+            ? el('span', { class: 'ui-choice-list__detail' }, i.detail)
+            : null,
+          i.note ? el('span', { class: 'ui-choice-list__note' }, i.note) : null,
+        ),
       )
     }),
   )

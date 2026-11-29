@@ -44,6 +44,7 @@ import { openHandoff, resumeUpload } from './studio-handoff.js'
 import * as ops from './edit-ops.js'
 import {
   characterLayer,
+  characterWardrobeThumbnails,
   characterModel,
   characterMotion,
   motionList,
@@ -1176,6 +1177,7 @@ export async function studio() {
   // The facade the outline and inspector modules build from. Panels read the
   // shown draft and view state through it and change the draft only through
   // its commands, so every edit goes through history and autosave.
+  let wardrobeThumbnail
   const editor = Object.freeze({
     get layout() {
       return shown
@@ -1268,6 +1270,11 @@ export async function studio() {
     setCreatorTab(tab) {
       ui.creatorTab = tab
       render()
+    },
+    wearThumbnail(model, item) {
+      if (!world) return Promise.resolve(null)
+      wardrobeThumbnail ??= characterWardrobeThumbnails(world.scene)
+      return wardrobeThumbnail(model, item)
     },
     setWearCategory(category) {
       ui.wearCategory = category

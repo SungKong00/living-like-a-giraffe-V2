@@ -447,5 +447,12 @@
     .studio-inspector {
       grid-row: 2;
     }
+    .studio-body:has(.studio-creator:not([hidden])) .studio-outline {
+      display: none;
+    }
+    .studio-body:has(.studio-creator:not([hidden])) .studio-inspector {
+      grid-column: 1 / -1;
+      border-left: 0;
+    }
   }
 }

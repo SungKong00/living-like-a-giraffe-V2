@@ -1,3 +1,4 @@
+import { accessoryGroups } from '../shared/wear-groups.mjs'
 import { giraffeDimensions } from '../shared/giraffe-proportions.mjs'
 import { wearFits } from '../shared/wear-fits.mjs'
 import { dressWith, slotted, wearCategories } from '../shared/wear-slots.mjs'
@@ -333,6 +334,20 @@ function wearTab(c, editor, model) {
     if (on) editor.wearItem(c.id, value)
     else if (several) editor.takeOffWear(c.id, [value])
   }
+  const groups = several
+    ? accessoryGroups(garments)
+    : [{ id: category.id, label: category.label + ' 목록', items: garments }]
+  const choice = (w) => {
+    const off = takesOff(w)
+    return {
+      value: w.id,
+      label: w.label,
+      detail: garmentDetail(w),
+      note: off.length ? '입으면 벗음: ' + off.join(', ') : undefined,
+      selected: worn.includes(w.id),
+      thumbnail: () => editor.wearThumbnail(model, w),
+    }
+  }
   return [
     PanelSection({
       title: '입은 옷',
@@ -367,34 +382,26 @@ function wearTab(c, editor, model) {
           }),
           onChange: (id) => editor.setWearCategory(id),
         }),
-        ChoiceList({
-          label: category.label + ' 목록',
-          key: 'wear-' + category.id,
-          multiple: several,
-          items: [
-            ...(several
-              ? []
-              : [
-                  {
+        ...groups.map(({ id, label, items }) =>
+          ChoiceList({
+            label,
+            heading: several,
+            key: 'wear-' + (several ? category.id + '-' + id : category.id),
+            multiple: several,
+            items: [
+              ...(several
+                ? []
+                : [{
                     value: '',
                     label: '없음',
-                    detail: category.label + '를 입히지 않습니다.',
+                    detail: '이 부위에 아무것도 착용하지 않습니다.',
                     selected: !picked.length,
-                  },
-                ]),
-            ...garments.map((w) => {
-              const off = takesOff(w)
-              return {
-                value: w.id,
-                label: w.label,
-                detail: garmentDetail(w),
-                note: off.length ? '입으면 벗음: ' + off.join(', ') : undefined,
-                selected: worn.includes(w.id),
-              }
-            }),
-          ],
-          onChange: choose,
-        }),
+                  }]),
+              ...items.map(choice),
+            ],
+            onChange: choose,
+          }),
+        ),
         several ? muted('같은 곳에 쓰는 소품끼리는 하나만 남습니다.') : null,
       ].filter(Boolean),
     }),

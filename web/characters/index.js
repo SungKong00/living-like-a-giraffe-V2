@@ -1,4 +1,5 @@
 import { characterAssets } from './assets.js'
+import { wardrobeThumbnails } from './wardrobe-thumbnails.js'
 import { characterCast, characterModel, characterMotion } from './cast.js'
 import { screenPolicy } from './policy.js'
 import { characterView } from './view.js'
@@ -13,6 +14,8 @@ export { characterModel, characterMotion, motionList } from './cast.js'
 export { screenPolicy } from './policy.js'
 
 const adminFile = (id) => '/api/admin/characters/files/' + id + '.glb'
+export const characterWardrobeThumbnails = (scene) =>
+  wardrobeThumbnails(scene, adminFile)
 
 /**
  * `onLoad()` runs when a model finishes loading so characters can respawn;

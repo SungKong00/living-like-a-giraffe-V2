@@ -554,7 +554,7 @@ export function SceneCaption(props) {
 // `size: 'stage'` fills a large area with one tall subject (a character
 // being made) instead of sitting above a property panel.
 const previewSizes = Object.freeze({
-  panel: [480, 248],
+  panel: [480, 336],
   stage: [800, 1000],
 })
 export function ObjectPreview(props) {
