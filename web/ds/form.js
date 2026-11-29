@@ -484,6 +484,60 @@ export function RadioCards(props) {
 }
 
 /**
+ * Rows to pick one (`multiple: false`, radios) or several (checkboxes) of,
+ * each with a name and a detail line. `note` is a warning about what picking
+ * the row does (a garment it takes off, say). Shorter than RadioCards, for
+ * lists that grow, such as the garments of one category.
+ */
+export function ChoiceList(props) {
+  const o = options('ChoiceList', props, {
+    label: is.string().required,
+    items: is.array().required,
+    multiple: is.boolean(),
+    key: is.string(),
+    onChange: is.func().required,
+  })
+  return el(
+    'div',
+    {
+      class: 'ui-choice-list',
+      role: o.multiple ? 'group' : 'radiogroup',
+      'aria-label': o.label,
+    },
+    ...o.items.map((item) => {
+      const i = options('ChoiceList.item', item, {
+        value: is.string().required,
+        label: is.string().required,
+        detail: is.string(),
+        note: is.string(),
+        selected: is.boolean(),
+      })
+      return el(
+        'button',
+        {
+          type: 'button',
+          class: 'ui-choice-list__item',
+          role: o.multiple ? 'checkbox' : 'radio',
+          'aria-checked': String(!!i.selected),
+          'data-key': o.key && o.key + ':' + i.value,
+          onclick: () => o.onChange(i.value, !i.selected),
+        },
+        el(
+          'span',
+          { class: 'ui-choice-list__mark', 'aria-hidden': 'true' },
+          i.selected ? Icon('check', 'xs') : null,
+        ),
+        el('span', { class: 'ui-choice-list__label' }, i.label),
+        i.detail
+          ? el('span', { class: 'ui-choice-list__detail' }, i.detail)
+          : null,
+        i.note ? el('span', { class: 'ui-choice-list__note' }, i.note) : null,
+      )
+    }),
+  )
+}
+
+/**
  * Opens the file picker and hands one chosen file to `onFile`. Looks like a
  * Button; the native file input stays hidden and is reset after each pick, so
  * choosing the same file again uploads it again.

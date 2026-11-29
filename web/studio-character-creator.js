@@ -1,34 +1,37 @@
 import { giraffeDimensions } from '../shared/giraffe-proportions.mjs'
 import { wearFits } from '../shared/wear-fits.mjs'
+import { dressWith, slotted, wearCategories } from '../shared/wear-slots.mjs'
 import {
   el,
   Button,
   Callout,
   Chip,
   ChipList,
+  ChoiceList,
   EmptyState,
   PanelHeader,
   PanelSection,
   PropertyRow,
   RadioCards,
+  Segmented,
   Slider,
   Steps,
   SwatchPicker,
   Tabs,
-  Toggle,
 } from './ds/index.js'
-import { labelInput } from './studio-inspectors.js'
+import { characterMotionSection, labelInput } from './studio-inspectors.js'
 
-// 캐릭터 만들기. A character's values split in two: its look (종 · 키 ·
-// 체형 · 의상), edited here while the stage shows the character alone, and
-// its placement (방 · 위치 · 동작 · 경로 · 관람), edited in the character
-// inspector. The inspector starts with lookSummary() and a button back here.
-// A new kind of look (몸 색, say) is one more tab in `tabs`.
+// 캐릭터 편집. An operator adds a character, sets it up here while the stage
+// shows it alone — 생김새 (종 · 키 · 체형), 동작, 의상 — and then places it.
+// Where it stands, its route and its page stay in the character inspector,
+// which starts with characterSummary() and a button back here. A new kind of
+// setting is one more entry in `tabs`.
 
 const MODEL = '모델 원본'
 const meters = (v) => (Math.round(v * 100) / 100).toString() + 'm'
 const percent = (v) => Math.round(v * 100) + '%'
 const muted = (text) => el('p', { class: 'studio-muted' }, text)
+const clipName = (value) => value.split('/').slice(1).join('/')
 
 // Colours offered for clothes: warm clay neutrals first, then dyes.
 const clothColors = [
@@ -50,28 +53,34 @@ const bodyGroups = [
   { title: '몸', keys: ['neck', 'body', 'legs'] },
 ]
 
+const modelOf = (c, editor) =>
+  editor.characterLibrary.models.find((m) => m.id === editor.characterModel(c))
+// The model's wearables with where each is worn (see wear-slots.mjs).
+const wardrobe = (model) => (model?.wearables ?? []).map(slotted)
+
 const tabs = [
-  { id: 'kind', label: '종', build: kindTab },
-  { id: 'body', label: '체형', build: bodyTab },
+  { id: 'look', label: '생김새', build: lookTab },
+  {
+    id: 'motion',
+    label: '동작',
+    build: (c, editor) => [characterMotionSection(c, editor)],
+  },
   {
     id: 'wear',
     label: '의상',
     count: (c, model) =>
-      (c.wear ?? []).filter((id) => model?.wearables.some((w) => w.id === id))
-        .length,
+      wardrobe(model).filter((w) => c.wear?.includes(w.id)).length,
     build: wearTab,
   },
 ]
 
 /** The inspector while the stage shows character `c` alone. */
 export function creatorPanel(c, editor) {
-  const model = editor.characterLibrary.models.find(
-    (m) => m.id === editor.characterModel(c),
-  )
+  const model = modelOf(c, editor)
   const tab = tabs.find((t) => t.id === editor.view.creatorTab) ?? tabs[0]
   return [
     PanelHeader({
-      eyebrow: editor.creating?.fresh ? '새 캐릭터 만들기' : '생김새 편집',
+      eyebrow: editor.creating?.fresh ? '새 캐릭터' : '캐릭터 편집',
       icon: 'character',
       title: labelInput('캐릭터 이름', c.label, (label) =>
         editor.patch('characters', c.id, { label }),
@@ -81,7 +90,7 @@ export function creatorPanel(c, editor) {
       'div',
       { class: 'studio-creator__tabs' },
       Tabs({
-        label: '생김새',
+        label: '캐릭터 설정',
         value: tab.id,
         appearance: 'underline',
         items: tabs.map((t) => ({
@@ -105,8 +114,8 @@ export function creatorStage(editor) {
           label: '캐릭터 추가 단계',
           steps: [
             {
-              title: '생김새 만들기',
-              description: '종 · 체형 · 의상을 고릅니다.',
+              title: '캐릭터 설정',
+              description: '생김새 · 동작 · 의상을 정합니다.',
               state: 'current',
             },
             {
@@ -144,8 +153,12 @@ export function creatorStage(editor) {
   }
 }
 
-// ---- 종 ----
-function kindTab(c, editor, model) {
+// ---- 생김새 ----
+function lookTab(c, editor, model) {
+  return [...kindSections(c, editor, model), ...bodySections(c, editor)]
+}
+
+function kindSections(c, editor, model) {
   const { models } = editor.characterLibrary
   const scale = c.scale ?? 1
   return [
@@ -169,14 +182,6 @@ function kindTab(c, editor, model) {
           })),
           onChange: (id) => editor.setCharacterModel(c.id, id),
         }),
-        model &&
-          editor.characterState(c) === 'ready' &&
-          muted(
-            {
-              vertices: '점토 얼굴 보호 · 모델의 정점 그룹',
-              giraffe: '점토 얼굴 보호 · 기린 머리 높이 기준',
-            }[editor.clayProtection(c.id)] ?? '점토 얼굴 보호 없음',
-          ),
         !model &&
           Callout({
             tone: 'warning',
@@ -220,8 +225,7 @@ function kindTab(c, editor, model) {
   ]
 }
 
-// ---- 체형 ----
-function bodyTab(c, editor) {
+function bodySections(c, editor) {
   const state = editor.characterState(c)
   const dimensions = editor.proportionDimensions(c.id)
   if (state === 'loading')
@@ -244,7 +248,7 @@ function bodyTab(c, editor) {
       const shown = keys.filter((k) => dimensions.includes(k))
       if (!shown.length) return null
       return PanelSection({
-        title,
+        title: '체형 · ' + title,
         children: shown.map((key) => {
           const { label, min, max } = giraffeDimensions[key]
           const value = values[key] ?? 1
@@ -289,9 +293,12 @@ function bodyTab(c, editor) {
 }
 
 // ---- 의상 ----
+// Read top to bottom: what the character wears, the category being dressed,
+// its garments to pick from, then the colour and size of what is picked.
+// What a pick takes off is decided by dressWith (wear-slots.mjs) alone.
 function wearTab(c, editor, model) {
-  const wearables = model?.wearables ?? []
-  if (!wearables.length)
+  const all = wardrobe(model)
+  if (!all.length)
     return [
       EmptyState({
         icon: 'character',
@@ -301,34 +308,117 @@ function wearTab(c, editor, model) {
       }),
     ]
   const worn = c.wear ?? []
+  const wearing = all.filter((w) => worn.includes(w.id))
+  const present = wearCategories.filter((cat) =>
+    all.some((w) => w.category === cat.id),
+  )
+  const category =
+    present.find((cat) => cat.id === editor.view.wearCategory) ?? present[0]
+  const garments = all.filter((w) => w.category === category.id)
+  const picked = garments.filter((w) => worn.includes(w.id))
+  // Accessories cover only their own areas, so several can be worn.
+  const several = category.areas === null
+  const takesOff = (w) =>
+    worn.includes(w.id)
+      ? []
+      : dressWith(worn, w.id, all).removed.map(
+          (id) => all.find((x) => x.id === id).label,
+        )
+  const choose = (value, on) => {
+    if (value === '')
+      return editor.takeOffWear(
+        c.id,
+        picked.map((w) => w.id),
+      )
+    if (on) editor.wearItem(c.id, value)
+    else if (several) editor.takeOffWear(c.id, [value])
+  }
   return [
     PanelSection({
-      title: '옷',
-      meta:
-        worn.filter((id) => wearables.some((w) => w.id === id)).length +
-        '/' +
-        wearables.length +
-        ' 입음',
-      children: wearables.flatMap((w) => {
-        const on = worn.includes(w.id)
-        return [
-          Toggle({
-            label: w.label,
-            key: 'wear-' + w.id,
-            pressed: on,
-            onChange: (next) => editor.setCharacterWear(c.id, w.id, next),
-          }),
-          on ? garment(c, editor, w) : null,
-        ].filter(Boolean)
-      }),
+      title: '입은 옷',
+      meta: wearing.length ? wearing.length + '벌' : '없음',
+      children: [
+        wearing.length
+          ? ChipList(
+              wearing.map((w) =>
+                Chip({
+                  label: w.label,
+                  key: 'worn-' + w.id,
+                  onClick: () => editor.setWearCategory(w.category),
+                }),
+              ),
+            )
+          : muted(
+              '아직 입은 옷이 없습니다. 아래에서 카테고리를 골라 입힙니다.',
+            ),
+      ],
     }),
-    muted(
-      '체형을 바꾸면 옷도 몸에 맞춰집니다. 벗은 옷의 색과 핏은 남아 다시 입으면 돌아옵니다.',
+    PanelSection({
+      title: '옷 고르기',
+      children: [
+        Segmented({
+          label: '옷 카테고리',
+          key: 'wear-category',
+          size: 'sm',
+          value: category.id,
+          options: present.map((cat) => {
+            const n = wearing.filter((w) => w.category === cat.id).length
+            return { value: cat.id, label: cat.label + (n ? ' ' + n : '') }
+          }),
+          onChange: (id) => editor.setWearCategory(id),
+        }),
+        ChoiceList({
+          label: category.label + ' 목록',
+          key: 'wear-' + category.id,
+          multiple: several,
+          items: [
+            ...(several
+              ? []
+              : [
+                  {
+                    value: '',
+                    label: '없음',
+                    detail: category.label + '를 입히지 않습니다.',
+                    selected: !picked.length,
+                  },
+                ]),
+            ...garments.map((w) => {
+              const off = takesOff(w)
+              return {
+                value: w.id,
+                label: w.label,
+                detail: garmentDetail(w),
+                note: off.length ? '입으면 벗음: ' + off.join(', ') : undefined,
+                selected: worn.includes(w.id),
+              }
+            }),
+          ],
+          onChange: choose,
+        }),
+        several ? muted('같은 곳에 쓰는 소품끼리는 하나만 남습니다.') : null,
+      ].filter(Boolean),
+    }),
+    ...picked.map((w) =>
+      PanelSection({
+        title: w.label,
+        meta: '색 · 사이즈',
+        children: [garment(c, editor, w)],
+      }),
     ),
+    muted('벗은 옷의 색과 사이즈는 남아 다시 입으면 돌아옵니다.'),
   ]
 }
 
-// Colour and fit of one worn garment, right under its switch.
+// The detail line of a garment row: what can be adjusted on it.
+function garmentDetail(w) {
+  const parts = w.colorParts?.length ?? (w.paint ? 1 : 0)
+  return [
+    parts ? '색 ' + parts + '곳' : '색 고정',
+    w.fits?.length ? '사이즈 조절' : '사이즈 고정',
+  ].join(' · ')
+}
+
+// Colour parts and size of one worn garment, under the garment list.
 function garment(c, editor, w) {
   const color = c.colors?.[w.id]
   const fit = c.fit?.[w.id] ?? {}
@@ -401,28 +491,26 @@ function garment(c, editor, w) {
 }
 
 // ---- 배치 속성 패널의 요약 ----
-/** The look of a placed character at a glance, and the way back here. */
-export function lookSummary(c, editor) {
-  const model = editor.characterLibrary.models.find(
-    (m) => m.id === editor.characterModel(c),
-  )
+/** A placed character's settings at a glance, and the way back here. */
+export function characterSummary(c, editor) {
+  const model = modelOf(c, editor)
   const scale = c.scale ?? 1
   const dimensions = editor.proportionDimensions(c.id) ?? []
   const shaped = Object.entries(c.proportions ?? {}).filter(
     ([k, v]) => dimensions.includes(k) && v !== 1,
   )
-  const worn = (model?.wearables ?? []).filter((w) => c.wear?.includes(w.id))
+  const worn = wardrobe(model).filter((w) => c.wear?.includes(w.id))
+  const clips = [editor.characterMotion(c).motion ?? []].flat()
   const open = (tab) => editor.openCreator(c.id, tab)
+  const value = (text) => el('span', { class: 'studio-creator__value' }, text)
   return PanelSection({
-    title: '생김새',
+    title: '캐릭터 설정',
     meta: model?.name ?? '모델 없음',
     children: [
       PropertyRow({
         label: '키',
         children: [
-          el(
-            'span',
-            { class: 'studio-creator__value' },
+          value(
             percent(scale) +
               (model ? ' · ' + meters(scale * model.height) : ''),
           ),
@@ -431,9 +519,7 @@ export function lookSummary(c, editor) {
       PropertyRow({
         label: '체형',
         children: [
-          el(
-            'span',
-            { class: 'studio-creator__value' },
+          value(
             shaped.length
               ? shaped
                   .map(
@@ -441,6 +527,20 @@ export function lookSummary(c, editor) {
                   )
                   .join(' · ')
               : MODEL,
+          ),
+        ],
+      }),
+      PropertyRow({
+        label: '동작',
+        children: [
+          value(
+            c.route
+              ? '경로를 걷는 중'
+              : clips.length
+                ? clipName(clips[0]) +
+                  (clips.length > 1 ? ' 외 ' + (clips.length - 1) : '') +
+                  (c.motion === undefined ? ' · 월드 기본' : '')
+                : '정지',
           ),
         ],
       }),
@@ -458,11 +558,11 @@ export function lookSummary(c, editor) {
                   }),
                 ),
               )
-            : el('span', { class: 'studio-creator__value' }, '입은 옷 없음'),
+            : value('입은 옷 없음'),
         ],
       }),
       Button({
-        label: '생김새 편집',
+        label: '캐릭터 편집',
         icon: 'character',
         size: 'sm',
         wide: true,

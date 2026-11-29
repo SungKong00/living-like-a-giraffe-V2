@@ -2,6 +2,7 @@
 // mutates the draft passed by EditHistory.change and never touches the scene.
 
 import { retargetRoute, routeClips } from '../shared/character-route.mjs'
+import { dressWith } from '../shared/wear-slots.mjs'
 
 export const GRID = 0.25
 export const ROTATE_STEP = 15
@@ -211,6 +212,18 @@ export function setWear(layout, id, wear, on) {
   if (on) list.push(wear)
   if (list.length) c.wear = list
   else delete c.wear
+}
+/**
+ * Puts wearable `wear` on character `id`, taking off what it clashes with
+ * (see shared/wear-slots.mjs). `wearables` is the model's library list.
+ * Returns the IDs taken off.
+ */
+export function wearItem(layout, id, wear, wearables) {
+  const c = find(layout, 'characters', id)
+  if (!c) return []
+  const next = dressWith(c.wear ?? [], wear, wearables)
+  c.wear = next.wear
+  return next.removed
 }
 // Sets `record[key]`, or removes it when `value` is null; an emptied record
 // leaves its owner. Looks keep only what differs from the model.

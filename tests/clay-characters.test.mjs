@@ -423,6 +423,9 @@ test('모델의 착용물과 점토 보호 정점을 읽고 캐릭터에 착용�
     {
       id: 'cape',
       label: '케이프',
+      category: 'outer',
+      areas: ['back'],
+      excludes: [],
       nodes: ['Wear.Cape'],
       paint: { materials: ['망토 천'], color: '#7caa95' },
       fits: ['hem_length'],

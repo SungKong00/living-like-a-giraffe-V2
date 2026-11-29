@@ -3,6 +3,7 @@ import { characterClips } from './character-route.mjs'
 import { randomBytes } from 'node:crypto'
 import { getBounds } from '@gltf-transform/core'
 import { isFit, wearFits } from './wear-fits.mjs'
+import { wearSlot } from './wear-slots.mjs'
 
 export const BUILTIN = 'riragi'
 export const BIPED = 'riragi-biped'
@@ -37,6 +38,8 @@ function wearablesOf(doc) {
       found.set(id, {
         id,
         label: String(extras.label ?? wearLabels[id] ?? id).slice(0, 40),
+        // Where it is worn and what it takes off (see wear-slots.mjs).
+        ...wearSlot(id, extras),
         nodes: [],
         parts: [],
         named: [],

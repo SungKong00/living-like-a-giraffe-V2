@@ -179,12 +179,12 @@ try {
   // Adding from the library replaces the stand-in as soon as the rig loads.
   await page.getByRole('button', { name: '추가', exact: true }).click()
   await page.getByRole('menuitem', { name: /리라지 점토 기린/ }).click()
-  // A new character opens 캐릭터 만들기 first; its body is shaped there.
-  await page.getByRole('tab', { name: '체형' }).click()
+  // A new character opens 캐릭터 편집 first; its body is shaped there.
+  await page.getByRole('tab', { name: '생김새' }).click()
   await page.getByRole('slider', { name: '목 길이' }).waitFor()
   await page.getByRole('button', { name: '장면에 배치' }).click()
   await page.keyboard.press('Escape')
-  await page.getByRole('button', { name: '생김새 편집' }).waitFor()
+  await page.getByRole('button', { name: '캐릭터 편집' }).waitFor()
   await tree('나무 벤치').click()
   await tree('리라지 점토 기린').click()
   await portrait.waitFor()
@@ -233,8 +233,8 @@ try {
     '배치 방향을 바꿔도 같은 면이 보여야 합니다',
   )
   // The look is shaped on the 캐릭터 만들기 stage, which shows the change.
-  await page.getByRole('button', { name: '생김새 편집' }).click()
-  await page.getByRole('tab', { name: '체형' }).click()
+  await page.getByRole('button', { name: '캐릭터 편집' }).click()
+  await page.getByRole('tab', { name: '생김새' }).click()
   const stagePreview = page.getByRole('img', { name: '만드는 캐릭터 미리보기' })
   await page.waitForFunction(() => {
     const c = document.querySelector('.ui-object-preview--stage')

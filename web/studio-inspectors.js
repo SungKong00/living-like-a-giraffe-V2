@@ -25,7 +25,7 @@ import {
   TextInput,
   Toggle,
 } from './ds/index.js'
-import { lookSummary } from './studio-character-creator.js'
+import { characterSummary } from './studio-character-creator.js'
 import { clayMotionSection, hatchRow } from './clay-motion-controls.js'
 import { lightInspector } from './light-inspector.js'
 import { entityTypes } from './studio-entities.js'
@@ -1786,6 +1786,76 @@ function routeSection(c, editor, modelId) {
 }
 const n = (i) => i + 1 + '번'
 
+/**
+ * What character `c` does where it stands: its motion list, order and speed
+ * over the world default. A character with a route walks it instead. Shown
+ * in 캐릭터 편집 (studio-character-creator.js).
+ */
+export function characterMotionSection(c, editor) {
+  const set = (values) => editor.patch('characters', c.id, values)
+  const preview = (values) =>
+    editor.preview((d) =>
+      Object.assign(ops.find(d, 'characters', c.id), values),
+    )
+  const modelId = editor.characterModel(c)
+  const effective = editor.characterMotion(c)
+  const inherit = (key, subject) =>
+    c[key] !== undefined && {
+      from: WORLD_SCOPE,
+      subject,
+      onReset: () => editor.inheritCharacter(c.id, key),
+    }
+  return c.route
+    ? PanelSection({
+        title: '동작',
+        meta: '경로를 걷는 중',
+        children: [
+          muted(
+            '경로가 있는 캐릭터는 제자리 동작 대신 경로의 걷기와 지점별 동작을 합니다. 경로는 배치한 캐릭터의 속성 패널에서 고칩니다.',
+          ),
+        ],
+      })
+    : PanelSection({
+        title: '동작',
+        meta:
+          c.motion === undefined &&
+          c.speed === undefined &&
+          c.order === undefined
+            ? '월드 따름'
+            : '이 캐릭터만 따로',
+        children: [
+          ...motionRows(editor, {
+            prefix: '캐릭터',
+            key: 'character',
+            model: modelId,
+            motion: effective.motion,
+            order: effective.order,
+            inherited: c.motion === undefined,
+            override: inherit,
+            onMotion: (motion) => set({ motion }),
+            onOrder: (order) => set({ order }),
+          }),
+          PropertyRow({
+            label: '속도',
+            override: inherit('speed', '속도'),
+            children: [
+              Slider({
+                label: '캐릭터 동작 속도',
+                key: 'character-speed',
+                min: 0.1,
+                max: 3,
+                step: 0.05,
+                value: effective.speed,
+                format: (v) => '×' + v.toFixed(2),
+                onInput: (speed) => preview({ speed }),
+                onCommit: (speed) => set({ speed }),
+              }),
+            ],
+          }),
+        ],
+      })
+}
+
 function characterInspector(c, editor) {
   const set = (values) => editor.patch('characters', c.id, values)
   const preview = (values) =>
@@ -1796,13 +1866,6 @@ function characterInspector(c, editor) {
     c.position.map((p, k) => (k === n ? ops.clampPosition(v) : p))
   const modelId = editor.characterModel(c)
   const state = editor.characterState(c)
-  const effective = editor.characterMotion(c)
-  const inherit = (key, subject) =>
-    c[key] !== undefined && {
-      from: WORLD_SCOPE,
-      subject,
-      onReset: () => editor.inheritCharacter(c.id, key),
-    }
   const placing = editor.view.placing === c.id
   return [
     PanelHeader({
@@ -1836,9 +1899,9 @@ function characterInspector(c, editor) {
       Callout({
         tone: 'warning',
         message:
-          '이 캐릭터의 모델을 열 수 없습니다. 자료실에서 지워졌거나 파일이 손상되었습니다. 생김새 편집에서 다른 종을 고르세요.',
+          '이 캐릭터의 모델을 열 수 없습니다. 자료실에서 지워졌거나 파일이 손상되었습니다. 캐릭터 편집에서 다른 종을 고르세요.',
       }),
-    lookSummary(c, editor),
+    characterSummary(c, editor),
     PanelSection({
       title: '배치',
       children: [
@@ -1925,55 +1988,6 @@ function characterInspector(c, editor) {
         }),
       ],
     }),
-    c.route
-      ? PanelSection({
-          title: '동작',
-          meta: '경로를 걷는 중',
-          children: [
-            muted(
-              '경로가 있는 캐릭터는 제자리 동작 대신 아래 경로의 걷기와 지점별 동작을 합니다.',
-            ),
-          ],
-        })
-      : PanelSection({
-          title: '동작',
-          meta:
-            c.motion === undefined &&
-            c.speed === undefined &&
-            c.order === undefined
-              ? '월드 따름'
-              : '이 캐릭터만 따로',
-          children: [
-            ...motionRows(editor, {
-              prefix: '캐릭터',
-              key: 'character',
-              model: modelId,
-              motion: effective.motion,
-              order: effective.order,
-              inherited: c.motion === undefined,
-              override: inherit,
-              onMotion: (motion) => set({ motion }),
-              onOrder: (order) => set({ order }),
-            }),
-            PropertyRow({
-              label: '속도',
-              override: inherit('speed', '속도'),
-              children: [
-                Slider({
-                  label: '캐릭터 동작 속도',
-                  key: 'character-speed',
-                  min: 0.1,
-                  max: 3,
-                  step: 0.05,
-                  value: effective.speed,
-                  format: (v) => '×' + v.toFixed(2),
-                  onInput: (speed) => preview({ speed }),
-                  onCommit: (speed) => set({ speed }),
-                }),
-              ],
-            }),
-          ],
-        }),
     routeSection(c, editor, modelId),
     PanelSection({
       title: '관람',

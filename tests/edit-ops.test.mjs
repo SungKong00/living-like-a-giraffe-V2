@@ -146,3 +146,64 @@ test('캐릭터 생김새 편집은 모델과 다른 값만 남긴다', () => {
   ops.setWearFit(d, 'riri', 'pants', 'leg_length', null)
   assert.deepEqual(riri(), { id: 'riri' })
 })
+
+test('옷을 입히면 영역이 겹치거나 함께 못 입는 옷만 벗긴다', async () => {
+  const { dressWith, wearSlot } = await import('../shared/wear-slots.mjs')
+  const wearables = [
+    'crew-tee',
+    'blue-overshirt',
+    'navy-suit',
+    'slacks',
+    'baseball-cap',
+    'rolled-towel',
+    'plum-shades',
+  ].map((id) => ({ id, ...wearSlot(id) }))
+  const d = {
+    characters: [
+      {
+        id: 'riri',
+        wear: ['crew-tee', 'blue-overshirt', 'slacks', 'rolled-towel'],
+      },
+    ],
+  }
+  // The suit top holds a shirt and tie: tee and overshirt come off.
+  assert.deepEqual(ops.wearItem(d, 'riri', 'navy-suit', wearables), [
+    'crew-tee',
+    'blue-overshirt',
+  ])
+  assert.deepEqual(d.characters[0].wear, [
+    'slacks',
+    'rolled-towel',
+    'navy-suit',
+  ])
+  // Two head accessories clash; shades on the eyes stay.
+  ops.wearItem(d, 'riri', 'plum-shades', wearables)
+  assert.deepEqual(ops.wearItem(d, 'riri', 'baseball-cap', wearables), [
+    'rolled-towel',
+  ])
+  assert.deepEqual(d.characters[0].wear, [
+    'slacks',
+    'navy-suit',
+    'plum-shades',
+    'baseball-cap',
+  ])
+  // A model's own properties win over the defaults; unknown items are
+  // accessories covering only themselves.
+  assert.deepEqual(
+    wearSlot('cap', { wearCategory: 'accessory', wearAreas: 'head, ears' }),
+    { category: 'accessory', areas: ['head', 'ears'], excludes: [] },
+  )
+  assert.deepEqual(wearSlot('mystery'), {
+    category: 'accessory',
+    areas: ['mystery'],
+    excludes: [],
+  })
+  assert.deepEqual(
+    dressWith(['a'], 'b', [
+      { id: 'a', ...wearSlot('a') },
+      { id: 'b', ...wearSlot('b', { wearExcludes: 'a' }) },
+    ]).removed,
+    ['a'],
+  )
+  assert.throws(() => ops.wearItem(d, 'riri', 'nope', wearables))
+})

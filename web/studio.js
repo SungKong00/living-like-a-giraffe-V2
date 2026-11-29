@@ -210,8 +210,10 @@ export async function studio() {
     // 캐릭터 만들기: `{ id, fresh }` while the stage shows that character
     // alone; `fresh` until a new one is placed or cancelled.
     creating: null,
-    // Open tab of the creator panel ('kind' · 'body' · 'wear').
-    creatorTab: 'kind',
+    // Open tab of 캐릭터 편집 ('look' · 'motion' · 'wear') and the clothing
+    // category its 의상 tab dresses.
+    creatorTab: 'look',
+    wearCategory: null,
     // Route being drawn: `{ id, base, added }`, the points clicked so far.
     routing: null,
     // The selected character walks its route from the start as a preview.
@@ -738,11 +740,27 @@ export async function studio() {
     })
     select({ type: 'character', id }, { frame: true })
     ui.creating = { id, fresh: true }
-    ui.creatorTab = 'kind'
+    ui.creatorTab = 'look'
     render()
   }
-  /** Opens 캐릭터 만들기 for a placed character, on tab `tab`. */
-  function openCreator(id, tab = 'kind') {
+  // Puts a garment on character `id`; what it clashes with comes off in the
+  // same edit, so one undo restores the outfit (see wear-slots.mjs).
+  function wearItem(id, wear) {
+    const c = ops.find(shown, 'characters', id)
+    const wearables =
+      characterLibrary.models.find(
+        (m) => m.id === characterModel(characterLibrary, c),
+      )?.wearables ?? []
+    const removed = change((d) => ops.wearItem(d, id, wear, wearables))
+    const label = (w) => wearables.find((x) => x.id === w)?.label ?? w
+    if (removed.length)
+      notify(
+        label(wear) + ' 입힘 · 벗긴 옷: ' + removed.map(label).join(', '),
+        true,
+      )
+  }
+  /** Opens 캐릭터 편집 for a placed character, on tab `tab`. */
+  function openCreator(id, tab = 'look') {
     select({ type: 'character', id })
     ui.creating = { id, fresh: false }
     ui.creatorTab = tab
@@ -1217,8 +1235,6 @@ export async function studio() {
           characterLibrary,
         ),
       ),
-    setCharacterWear: (id, wear, on) =>
-      change((d) => ops.setWear(d, id, wear, on)),
     setCharacterProportion(id, key, value, temporary = false) {
       const edit = (d) => ops.setProportion(d, id, key, value)
       temporary ? preview(edit) : change(edit)
@@ -1242,6 +1258,16 @@ export async function studio() {
       ui.creatorTab = tab
       render()
     },
+    setWearCategory(category) {
+      ui.wearCategory = category
+      render()
+    },
+    wearItem,
+    takeOffWear: (id, wears) =>
+      wears.length &&
+      change((d) => {
+        for (const wear of wears) ops.setWear(d, id, wear, false)
+      }),
     inheritCharacter,
     addCharacter,
     setPlacing,
@@ -1374,6 +1400,7 @@ export async function studio() {
       ui.lightTool,
       ui.creating,
       ui.creatorTab,
+      ui.wearCategory,
     ])
     if (key === inspectorKey) return
     inspectorKey = key
