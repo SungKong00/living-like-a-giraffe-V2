@@ -431,7 +431,10 @@ export function OrderedList(props) {
       handle.addEventListener('keydown', (e) => {
         const step = { ArrowUp: -1, ArrowDown: 1 }[e.key]
         if (!step || e.altKey || e.metaKey || e.ctrlKey || e.shiftKey) return
+        // The arrow is this row's move, not a page shortcut (the studio
+        // nudges the selection with arrows).
         e.preventDefault()
+        e.stopPropagation()
         move(handle, i, i + step)
       })
     } else {
