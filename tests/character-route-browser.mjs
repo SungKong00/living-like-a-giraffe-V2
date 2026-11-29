@@ -109,9 +109,18 @@ export async function checkCharacterRoute(page, origin) {
   assert.equal((await character()).route.points.length, 3)
 
   // Dragging point 3 by its handle above point 2 walks it second; the stop
-  // goes with point 2. ↑ on a handle moves a point one place.
-  const order = async () =>
+  // goes with point 2. ↑ on a handle moves a point one place. Undo may
+  // reach the draft after the save badge already reads saved, so the order
+  // is read until it settles.
+  const stops = async () =>
     (await character()).route.points.map((p) => !!p.stop)
+  const order = async (want) => {
+    for (let i = 0; i < 40; i++) {
+      if (JSON.stringify(await stops()) === JSON.stringify(want)) return
+      await page.waitForTimeout(100)
+    }
+    assert.deepEqual(await stops(), want)
+  }
   const handle = page.getByRole('button', { name: '3번 지점 순서 옮기기' })
   const from = await handle.boundingBox()
   const above = await page
@@ -121,21 +130,19 @@ export async function checkCharacterRoute(page, origin) {
   await page.mouse.down()
   await page.mouse.move(from.x + from.width / 2, above.y - 4, { steps: 8 })
   await page.mouse.up()
-  await saved()
-  assert.deepEqual(await order(), [false, false, true])
+  await order([false, false, true])
   await undo()
-  await saved()
+  await order([false, true, false])
   await page.getByRole('button', { name: '3번 지점 순서 옮기기' }).focus()
   await page.keyboard.press('ArrowUp')
-  await saved()
-  assert.deepEqual(await order(), [false, false, true])
+  await order([false, false, true])
   await page
     .getByRole('button', { name: '2번 지점 순서 옮기기' })
     .and(page.locator(':focus'))
     .waitFor()
   await undo()
+  await order([false, true, false])
   await saved()
-  assert.deepEqual(await order(), [false, true, false])
 
   // The visitor preview reads the route's clips and walks it.
   await page.getByRole('button', { name: '미리보기', exact: true }).click()
