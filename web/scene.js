@@ -301,40 +301,43 @@ async function openScene(
         height: node.offsetHeight,
       })
     }
-    // A light's pin appears only once it is chosen in the outline, so unchosen
-    // lamps do not crowd the scene while the author edits other things.
-    const lamp = editing && activeLight()
-    if (lamp) {
-      const id = lamp.id
-      const node = IconButton({
-        label: '조명 · ' + lamp.label,
-        icon: 'light',
-        size: 'sm',
-        variant: 'primary',
-        className: 'studio-light-pin',
-        pressed: true,
-        onClick: () => onLight?.(id),
-      })
-      node.addEventListener('pointerdown', (e) => onLightDown?.(id, e))
-      view.overlay.append(node)
-      marks.push({
-        node,
-        light: id,
-        width: node.offsetWidth,
-        height: node.offsetHeight,
-        // Follow the live row so a drag preview moves the pin with the lamp.
-        pos: () => {
-          const current = activeLight()
-          if (!current) return null
-          const room = rooms.get(current.room)
-          return room
-            ? Vector3.TransformCoordinates(
-                v(current.position),
-                room.getWorldMatrix(),
-              )
-            : v(current.position)
-        },
-      })
+    // Light pins appear only while a light is chosen in the outline; then every
+    // lamp shows so the author can switch between them. Choosing furniture, a
+    // spot, a character or the world hides them all.
+    if (editing && activeLight()) {
+      for (const lamp of [...(layout.lights ?? []), ...sourceRows]) {
+        const id = lamp.id,
+          label = '조명 · ' + lamp.label
+        const selected = id === selectedLight
+        const node = IconButton({
+          label,
+          icon: 'light',
+          size: 'sm',
+          variant: selected ? 'primary' : 'secondary',
+          className: 'studio-light-pin',
+          pressed: selected,
+          onClick: () => onLight?.(id),
+        })
+        node.addEventListener('pointerdown', (e) => onLightDown?.(id, e))
+        view.overlay.append(node)
+        marks.push({
+          node,
+          light: id,
+          width: node.offsetWidth,
+          height: node.offsetHeight,
+          pos: () => {
+            const current = id === selectedLight ? activeLight() : lamp
+            if (!current) return null
+            const room = rooms.get(current.room)
+            return room
+              ? Vector3.TransformCoordinates(
+                  v(current.position),
+                  room.getWorldMatrix(),
+                )
+              : v(current.position)
+          },
+        })
+      }
     }
     if (!focus && !editing)
       for (const r of state.rooms) {

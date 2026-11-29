@@ -255,7 +255,7 @@ try {
   await checkCharacterRoute(page, origin)
   await checkRouteTerrain(page, origin, tree)
   await tree('월드').click()
-  // Lights show their scene pin only once chosen in the outline.
+  // Light pins stay hidden until a light is chosen in the outline.
   await assert.rejects(
     page
       .getByRole('button', { name: '조명 · Large_softbox', exact: true })
@@ -381,6 +381,10 @@ try {
   await page.getByRole('button', { name: '조명 삭제' }).click()
   await addLight('점광원')
   await saved()
+  // With one light chosen, every other light's pin is shown too.
+  await page
+    .locator('.studio-light-pin[aria-label="조명 · Large_softbox"]')
+    .waitFor({ state: 'attached' })
   await checkLightHandles(page, origin, '점광원 1', false)
   await page.getByLabel('조명 이름').waitFor()
   const energy = page.getByRole('slider', { name: '조명 출력' })
