@@ -15,3 +15,10 @@
 ## 3. 검증
 
 - [x] 3.1 `tests/character-route-browser.mjs`의 멈춤 동작 선택을 추가 메뉴로 바꾸고 `npm test`, `npm run build`, `npm run test:browser`를 통과한다.
+
+## 4. 끌어서 순서 바꾸기
+
+- [ ] 4.1 `OrderedList`의 행 메뉴와 복제를 빼고, 손잡이 끌기(놓을 자리 표시·Esc 취소)와 ↑·↓ 키 옮기기, 삭제 버튼을 넣는다. `onChange(next, op)`로 연산을 함께 넘기고, `title`·`children` 항목을 받는다. 쓰지 않게 된 아이콘을 빼고 손잡이 아이콘을 등록한다. 스튜디오에서 끌기와 키보드로 동작 순서가 바뀌는 것으로 확인한다.
+- [ ] 4.2 `reorderRoutePoint` 편집 명령을 더하고 첫 지점이 바뀌면 캐릭터 위치를 다시 맞춘다. `tests/edit-ops.test.mjs`로 확인한다.
+- [ ] 4.3 경로 지점 목록을 `OrderedList`로 바꾸고, 지점 삭제 버튼을 목록으로 옮긴다. 스튜디오에서 지점을 끌어 순서가 바뀌는 것으로 확인한다.
+- [ ] 4.4 디자인 시스템 문서·월드 문서·브라우저 테스트 선택자를 고치고 `npm test`, `npm run build`, `npm run test:browser`를 통과한다.

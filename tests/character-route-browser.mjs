@@ -96,15 +96,46 @@ export async function checkCharacterRoute(page, origin) {
   await page.getByRole('button', { name: '경로 재생' }).waitFor()
 
   // Removing a point keeps the route; undo brings the point back.
-  await page.getByRole('button', { name: '3번 지점 지우기' }).click()
+  const undo = () =>
+    page
+      .locator('.studio-bar')
+      .getByRole('button', { name: '되돌리기', exact: true })
+      .click()
+  await page.getByRole('button', { name: '3번 지점 삭제' }).click()
   await saved()
   assert.equal((await character()).route.points.length, 2)
-  await page
-    .locator('.studio-bar')
-    .getByRole('button', { name: '되돌리기', exact: true })
-    .click()
+  await undo()
   await saved()
   assert.equal((await character()).route.points.length, 3)
+
+  // Dragging point 3 by its handle above point 2 walks it second; the stop
+  // goes with point 2. ↑ on a handle moves a point one place.
+  const order = async () =>
+    (await character()).route.points.map((p) => !!p.stop)
+  const handle = page.getByRole('button', { name: '3번 지점 순서 옮기기' })
+  const from = await handle.boundingBox()
+  const above = await page
+    .getByRole('button', { name: '2번 지점 순서 옮기기' })
+    .boundingBox()
+  await page.mouse.move(from.x + from.width / 2, from.y + from.height / 2)
+  await page.mouse.down()
+  await page.mouse.move(from.x + from.width / 2, above.y - 4, { steps: 8 })
+  await page.mouse.up()
+  await saved()
+  assert.deepEqual(await order(), [false, false, true])
+  await undo()
+  await saved()
+  await page.getByRole('button', { name: '3번 지점 순서 옮기기' }).focus()
+  await page.keyboard.press('ArrowUp')
+  await saved()
+  assert.deepEqual(await order(), [false, false, true])
+  await page
+    .getByRole('button', { name: '2번 지점 순서 옮기기' })
+    .and(page.locator(':focus'))
+    .waitFor()
+  await undo()
+  await saved()
+  assert.deepEqual(await order(), [false, true, false])
 
   // The visitor preview reads the route's clips and walks it.
   await page.getByRole('button', { name: '미리보기', exact: true }).click()

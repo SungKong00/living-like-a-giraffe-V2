@@ -1298,6 +1298,8 @@ export async function studio() {
     removeRoutePoint: (id, index) =>
       change((d) => ops.removeRoutePoint(d, id, index)),
     playRoute(on) {
+    reorderRoutePoint: (id, from, to) =>
+      change((d) => ops.reorderRoutePoint(d, id, from, to)),
       ui.routePlay = on
       syncRoute()
       render()

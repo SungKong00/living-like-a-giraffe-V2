@@ -305,6 +305,47 @@ test('경로 편집 연산은 첫 지점을 옮기면 캐릭터를 옮기고 나
   assert.equal(c.route, undefined)
 })
 
+test('경로 지점 순서를 바꾸면 지점은 자리와 할 일을 지키고 새 첫 지점에 캐릭터가 선다', () => {
+  const layout = draft(character())
+  const c = layout.characters[0]
+  const [x, , z] = c.position
+  ops.setRoute(layout, c.id, {
+    ...square(),
+    points: [
+      { at: [0, 0] },
+      { at: [4, 0], stop: { motion: WAVE, wait: 2 } },
+      { at: [4, 4] },
+      { at: [0, 4] },
+    ],
+  })
+  const floor = () =>
+    c.route.points.map((p) => [c.position[0] + p.at[0], c.position[2] + p.at[1]])
+  // The last point walks second; the character stays on the first.
+  ops.reorderRoutePoint(layout, c.id, 3, 1)
+  assert.deepEqual(floor(), [
+    [x, z],
+    [x, z + 4],
+    [x + 4, z],
+    [x + 4, z + 4],
+  ])
+  assert.deepEqual(c.route.points[2].stop, { motion: WAVE, wait: 2 })
+  // Moving the first point last puts the character on the new first one.
+  ops.reorderRoutePoint(layout, c.id, 0, 3)
+  assert.deepEqual(c.position, [x, 0, z + 4])
+  assert.deepEqual(c.route.points[0].at, [0, 0])
+  assert.deepEqual(floor(), [
+    [x, z + 4],
+    [x + 4, z],
+    [x + 4, z + 4],
+    [x, z],
+  ])
+  // Places outside the route change nothing.
+  const before = structuredClone(c)
+  ops.reorderRoutePoint(layout, c.id, 1, 9)
+  ops.reorderRoutePoint(layout, c.id, 2, 2)
+  assert.deepEqual(c, before)
+})
+
 test('모델의 걸음 길이는 정한 값을 새 파일에도 지키고 지우면 잰 값으로 돌아간다', async () => {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'characters-'))
   const library = characterLibrary(dir, {

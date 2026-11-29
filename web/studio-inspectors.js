@@ -1111,6 +1111,7 @@ function motionRows(editor, o) {
             : '동작이 없어 정지 자세로 서 있습니다.',
           items: list.map((value, i) => ({
             value,
+            name: o.prefix + ' ' + (i + 1) + '번째 동작',
             control: Select({
               label: o.prefix + ' ' + (i + 1) + '번째 동작',
               key: o.key + '-motion-' + i,
@@ -1490,13 +1491,6 @@ function routePointRows(c, editor, modelId, p, i) {
           onChange: (v) =>
             editor.setRouteStop(c.id, i, v === 'stop' ? { wait: 1 } : null),
         }),
-        IconButton({
-          icon: 'delete',
-          label: n + '번 지점 지우기',
-          size: 'sm',
-          key: key + '-remove',
-          onClick: () => editor.removeRoutePoint(c.id, i),
-        }),
       ],
     }),
   ]
@@ -1760,14 +1754,22 @@ function routeSection(c, editor, modelId) {
           }),
         ],
       }),
-      ...route.points.flatMap((p, i) => [
-        el(
-          'h4',
-          { class: 'studio-route-point' },
-          n(i) + ' 지점 · ' + stopSummary(editor, p.stop),
-        ),
-        ...routePointRows(c, editor, modelId, p, i),
-      ]),
+      // Dragging a point changes the order it is walked in; adding one
+      // happens on the floor (경로 그리기 / 지점 더하기).
+      OrderedList({
+        label: '경로 지점',
+        key: 'route-points',
+        items: route.points.map((p, i) => ({
+          value: i,
+          name: n(i) + ' 지점',
+          title: n(i) + ' 지점 · ' + stopSummary(editor, p.stop),
+          children: routePointRows(c, editor, modelId, p, i),
+        })),
+        onChange: (_, op) =>
+          op.type === 'move'
+            ? editor.reorderRoutePoint(c.id, op.from, op.to)
+            : editor.removeRoutePoint(c.id, op.index),
+      }),
       draw,
       PropertyRow({
         children: [
