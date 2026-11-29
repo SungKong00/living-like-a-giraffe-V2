@@ -304,7 +304,6 @@ export function moveRoutePoint(layout, id, index, at) {
   if (index === 0) rebase(c, at)
   else p.at = at.map((v) => round(v))
 }
-/** Removes a route point; a route left with one point goes with it. */
 /**
  * Walks a route point at another place in the order. Points keep their floor
  * spot and what they do; a new first point takes the character.
@@ -316,6 +315,7 @@ export function reorderRoutePoint(layout, id, from, to) {
   points.splice(to, 0, ...points.splice(from, 1))
   if (points[0].at.some((v) => v !== 0)) rebase(c, points[0].at)
 }
+/** Removes a route point; a route left with one point goes with it. */
 export function removeRoutePoint(layout, id, index) {
   const c = find(layout, 'characters', id)
   if (!c?.route?.points[index]) return
