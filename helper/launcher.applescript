@@ -1,13 +1,36 @@
+-- install.sh runs in the background so this window keeps drawing. Its stdout
+-- carries one line per stage for the user; stderr is kept for the failure alert.
 on startHelper()
   set resources to (POSIX path of (path to me)) & "Contents/Resources/"
+  set work to ""
+  set job to ""
   try
     set progress total steps to -1
     set progress description to "도우미를 준비하는 중입니다"
-    set progress additional description to "처음에는 Blender 실행 환경을 내려받습니다."
-    with timeout of 1800 seconds
-      do shell script quoted form of (resources & "install.sh")
-    end timeout
+    set progress additional description to "처음에는 Blender 실행 환경을 내려받아 몇 분 걸릴 수 있어요."
+    set work to do shell script "mktemp -d \"${TMPDIR:-/tmp}/giraffe-studio.XXXXXXXX\""
+    set stageFile to quoted form of (work & "/stage")
+    set errorFile to quoted form of (work & "/error")
+    set exitFile to quoted form of (work & "/exit")
+    -- Job control gives the install its own process group, so Stop ends all of it.
+    set job to do shell script "set -m; (" & quoted form of (resources & "install.sh") & " >" & stageFile & " 2>" & errorFile & "; echo $? >" & exitFile & ") </dev/null >/dev/null 2>&1 & echo $!"
+    set finished to ""
+    repeat 3600 times
+      delay 0.5
+      set finished to do shell script "cat " & exitFile & " 2>/dev/null || true"
+      if finished is not "" then exit repeat
+      set stage to do shell script "tail -n 1 " & stageFile & " 2>/dev/null || true"
+      if stage is not "" then set progress additional description to stage
+    end repeat
+    if finished is "" then
+      do shell script "kill -TERM -- -" & job & " 2>/dev/null || true"
+      error "준비가 30분 안에 끝나지 않았습니다. 인터넷 연결을 확인하고 도우미를 다시 열어 주세요."
+    end if
+    if finished is not "0" then error (do shell script "tr '\\r' '\\n' <" & errorFile & " | grep . | tail -n 3")
+    do shell script "rm -rf " & quoted form of work
   on error messageText number errorNumber
+    if errorNumber is -128 and job is not "" then do shell script "kill -TERM -- -" & job & " 2>/dev/null || true"
+    if work is not "" then do shell script "rm -rf " & quoted form of work
     if errorNumber is not -128 then display alert "도우미를 준비하지 못했습니다" message messageText as critical
   end try
 end startHelper

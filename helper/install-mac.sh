@@ -20,7 +20,8 @@ runtime="$cache/$release"
 mkdir -p "$cache"
 "$installed/Contents/Resources/runtime.sh" "$bundle" "$cache"
 cd "$runtime"
-/System/Library/Frameworks/CoreServices.framework/Frameworks/LaunchServices.framework/Support/lsregister -f "$installed"
+/System/Library/Frameworks/CoreServices.framework/Frameworks/LaunchServices.framework/Support/lsregister -f "$installed" >&2
+echo '도우미를 켜는 중'
 nohup "$runtime/node/bin/node" helper/bridge.mjs "$cache" </dev/null >>"$cache/helper.log" 2>&1 &
 studio="$("$runtime/node/bin/node" helper/connect.mjs "$cache")"
 if [[ ! -e "$cache/login-choice" ]]; then
@@ -36,5 +37,5 @@ if [[ ! -e "$cache/login-choice" ]]; then
   fi
   touch "$cache/login-choice"
 fi
-osascript -e 'display dialog "준비됐어요. 이제 스튜디오에서 작업하세요." buttons {"스튜디오 열기"} default button 1 with title "Giraffe Studio"'
+osascript -e 'display dialog "준비됐어요. 이제 스튜디오에서 작업하세요." buttons {"스튜디오 열기"} default button 1 with title "Giraffe Studio"' >/dev/null
 /usr/bin/open "$studio"
