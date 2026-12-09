@@ -155,7 +155,9 @@ export function studioIllumination(scene, rooms, meshes, originals) {
   }
   const roomPanels = new Map()
   for (const [id, node] of rooms) {
-    const center = node.getAbsolutePosition()
+    // The anchor may sit at a grid corner; score lights from the room's middle.
+    const { min, max } = node.getHierarchyBoundingVectors(true)
+    const center = min.add(max).scale(0.5)
     const score = ({ panel, direction }) => {
       const delta = center.subtract(Vector3.FromArray(panel.position))
       return (

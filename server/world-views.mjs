@@ -6,6 +6,7 @@ export function editorView(snap, model) {
     model: snap.model,
     layout: migrate(snap.layout),
     rooms: model.rooms,
+    view: model.view,
     render: 'editor',
     options: model.options,
     kinds: [...new Map(model.items.map((i) => [i.kind, i.label]))].map(
@@ -22,6 +23,7 @@ export function visitorView(snap, model, asset) {
     id: snap.id,
     layout: snap.layout,
     rooms: model.rooms,
+    view: model.view,
     render: 'visitor',
     asset,
   }

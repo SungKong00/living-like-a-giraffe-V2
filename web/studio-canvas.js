@@ -466,7 +466,7 @@ export function attachCanvas(world, view, hooks) {
     if (sel?.type === 'light' && hooks.isSource(sel.id)) {
       const light = hooks.light(sel.id)
       if (light.room)
-        world.look(rooms.get(light.room).getAbsolutePosition(), 2.2)
+        world.look(world.roomCenter(light.room), 2.2)
       else world.overview()
       return
     }

@@ -62,8 +62,13 @@ async function openScene(
   scene.useRightHandedSystem = true
   scene.clearColor = floorBackground
   const center = Vector3.Zero()
-  const alpha = Math.PI / 4,
-    beta = Math.PI / 2 - 0.62
+  // The world file may carry its author's camera direction (glTF axes,
+  // pointing from the scene toward the camera). Older worlds keep the default.
+  const [vx, vy, vz] = state.view?.direction ?? []
+  const authored = vy > 0.2 && vy < 0.98
+  const alpha = authored ? Math.atan2(vz, vx) : Math.PI / 4,
+    beta = authored ? Math.acos(vy / Math.hypot(vx, vy, vz)) : Math.PI / 2 - 0.62
+  const elevation = Math.PI / 2 - beta
   const camera = new ArcRotateCamera(
     '관람',
     alpha,
@@ -126,6 +131,18 @@ async function openScene(
   const rooms = new Map(
     nodes.filter((n) => extras(n).roomId).map((n) => [extras(n).roomId, n]),
   )
+  // Floor footprints are measured once, before any furniture is added.
+  const roomBounds = new Map(
+    [...rooms].map(([id, n]) => {
+      const { min, max } = n.getHierarchyBoundingVectors(true)
+      return [id, { min, max }]
+    }),
+  )
+  // A room's anchor may sit at a grid corner; pins and framing use its middle.
+  function roomCenter(id) {
+    const bounds = roomBounds.get(id)
+    return bounds ? bounds.min.add(bounds.max).scale(0.5) : null
+  }
   // Frame the imported rooms before the studio floor expands the scene bounds.
   const bounds = scene.getWorldExtends()
   center.copyFrom(bounds.min.add(bounds.max).scale(0.5))
@@ -147,7 +164,7 @@ async function openScene(
   }
   const overviewWidth = 1.18 * Math.hypot(worldSize.x, worldSize.z)
   const overviewHeight =
-    overviewWidth * Math.sin(0.62) + worldSize.y * Math.cos(0.62)
+    overviewWidth * Math.sin(elevation) + worldSize.y * Math.cos(elevation)
   try {
     const floor = await addStudioFloor(scene, rooms)
     if (studioCamera && floor)
@@ -345,7 +362,7 @@ async function openScene(
         if (n)
           add(
             r.label,
-            () => n.getAbsolutePosition(),
+            () => roomCenter(r.id),
             () => selectRoom(r.id),
             'place',
           )
@@ -384,9 +401,7 @@ async function openScene(
     focus = id
     zoom = 1
     wake()
-    camera.setTarget(
-      rooms.get(id)?.getAbsolutePosition()?.clone() || center.clone(),
-    )
+    camera.setTarget(roomCenter(id) || center.clone())
     keepInWorld()
     resize()
     markers()
@@ -812,13 +827,6 @@ async function openScene(
     },
   }
 
-  // Floor footprints are measured once, before any furniture is added.
-  const roomBounds = new Map(
-    [...rooms].map(([id, n]) => {
-      const { min, max } = n.getHierarchyBoundingVectors(true)
-      return [id, { min, max }]
-    }),
-  )
   // Furniture kinds measured once from their templates, in their own axes.
   const itemBoxes = new Map()
   const inItem = (n) => {
@@ -830,6 +838,7 @@ async function openScene(
     ...cameraView,
     camera,
     roomBounds,
+    roomCenter,
     /**
      * Room `id`'s own shape as the world file has it: its floor, walls and
      * fixed props, without the furniture that moves, the characters or the
