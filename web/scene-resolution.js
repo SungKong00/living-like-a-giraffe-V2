@@ -1,7 +1,11 @@
 // Change only the world canvas, after sustained slow or fast rendering.
 // DOM controls and the focused character stage keep their own resolution.
+// Levels are relative to the screen's pixel density, capped at 2x: a
+// high-density screen starts sharp and gives up density before CSS size.
 const scales = [1, 1.25, 1.6, 2]
-export function sceneResolution(setScale) {
+export function sceneResolution(setScale, density = 1) {
+  const ratio = Math.min(Math.max(density || 1, 1), 2)
+  const apply = (level) => setScale(scales[level] / ratio)
   let level = 0,
     previous = null
   const samples = []
@@ -25,13 +29,17 @@ export function sceneResolution(setScale) {
             : level
       if (next !== level) {
         level = next
-        setScale(scales[level])
+        apply(level)
         pause()
       }
     },
     focus(on) {
       pause()
-      if (level) setScale(on ? 1 : scales[level])
+      if (level) apply(on ? 0 : level)
+    },
+    // The engine starts at CSS resolution; call once after creating it.
+    start() {
+      apply(level)
     },
   }
 }

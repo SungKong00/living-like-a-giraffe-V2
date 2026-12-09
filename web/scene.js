@@ -678,7 +678,11 @@ async function openScene(
       refraction.resetRefreshCounter()
     })
   }
-  const resolution = sceneResolution(scale => engine.setHardwareScalingLevel(scale))
+  const resolution = sceneResolution(
+    (scale) => engine.setHardwareScalingLevel(scale),
+    window.devicePixelRatio,
+  )
+  resolution.start()
   let stageRenderer = null
   engine.runRenderLoop(() => {
     if (view.host.inert || document.hidden) return resolution.pause()
