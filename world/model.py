@@ -59,6 +59,55 @@ def bootstrap(scene):
     scene["riragiWorld"] = True
 
 
+def slug(name):
+    text = re.sub(r"[^a-z0-9]+", "-", name.lower()).strip("-")[:64]
+    return text if ID.fullmatch(text or "") else "room"
+
+
+def room_anchor(collection):
+    """A room is a top-level collection holding a tagged anchor or a grid origin."""
+    objects = list(collection.all_objects)
+    tagged_anchor = [o for o in objects if "roomId" in o]
+    if tagged_anchor:
+        return tagged_anchor[0]
+    return next(
+        (o for o in objects if o.type == "EMPTY" and o.name.lower().endswith("grid origin")),
+        None,
+    )
+
+
+def adopt(scene, names=None):
+    """Give each room collection one anchor and parent its loose objects to it.
+
+    Artists add rooms and objects with collections only. Geometry, materials and
+    other collections stay as authored; objects outside rooms remain the scene's
+    environment (sky, ground, light blockers) and are used only while baking.
+    """
+    names = names or {}
+    used = {o["roomId"] for o in scene.objects if "roomId" in o}
+    for collection in scene.collection.children:
+        anchor = room_anchor(collection)
+        if anchor is None:
+            continue
+        if "roomId" not in anchor:
+            wanted = names.get(collection.name, {})
+            key = wanted.get("id") or slug(collection.name)
+            base, n = key, 2
+            while key in used:
+                key = f"{base[:60]}-{n}"
+                n += 1
+            used.add(key)
+            anchor["roomId"] = key
+            anchor["label"] = wanted.get("label", collection.name)
+        if anchor.parent is not None:
+            parent_at(anchor, None)
+        for obj in collection.all_objects:
+            if obj is not anchor and obj.parent is None:
+                parent_at(obj, anchor)
+    scene["riragiWorld"] = True
+    bpy.context.view_layer.update()
+
+
 def values(values):
     return [round(x, 5) for x in values]
 
@@ -221,7 +270,13 @@ def inventory(scene):
         )
     if not rooms:
         raise ValueError("방 기준점이 없습니다.")
+    view = {}
+    if scene.camera:
+        # The author's framing. The web keeps a fixed direction for visitors.
+        back = AXIS.to_3x3() @ scene.camera.matrix_world.to_3x3() @ Vector((0, 0, 1))
+        view = dict(view=dict(direction=values(back.normalized())))
     return dict(
+        **view,
         lights=area_lights(scene),
         webLights=web_lights(scene),
         options=options,

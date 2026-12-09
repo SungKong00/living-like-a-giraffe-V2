@@ -26,7 +26,10 @@ def keep_faces(obj, kinds, keep):
 
 
 def prepare_surfaces(scene):
+    from lighten import hidden_from_camera, lighten
+
     wrap_mesh_anchors(scene)
+    lighten(scene)
     receivers = set()
     policies = {}
     depsgraph = bpy.context.evaluated_depsgraph_get()
@@ -35,6 +38,8 @@ def prepare_surfaces(scene):
     }
     for obj in sorted(objects, key=lambda o: o.name):
         if obj.type not in {"MESH", "FONT", "CURVE"} or obj.hide_render:
+            continue
+        if hidden_from_camera(obj):
             continue
         slots = obj.evaluated_get(depsgraph).material_slots
         kinds = []
@@ -115,13 +120,9 @@ def display_texture(scene, linear_image, out):
 
 
 def bake(scene, out, receivers, *, fixed_only=False):
+    # Objects outside rooms (ground, sky cards, light blockers) are the
+    # author's lighting setup. They shade the rooms but are never exported.
     rooms = tagged(scene, "roomId")
-    visible = {
-        obj for room in rooms.values() for obj in [room, *room.children_recursive]
-    }
-    for obj in scene.objects:
-        if obj not in visible and obj.type == "MESH":
-            obj.hide_render = True
     scene.render.engine = "CYCLES"
     scene.cycles.device = "CPU"
     scene.cycles.samples = 6
