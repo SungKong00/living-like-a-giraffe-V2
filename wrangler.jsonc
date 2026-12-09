@@ -7,5 +7,9 @@
     "binding": "STUDIO",
     "database_name": "giraffe-studio",
     "database_id": "f825e299-a3cc-4cc9-818b-978e566af3c0"
+  }],
+  "r2_buckets": [{
+    "binding": "FILES",
+    "bucket_name": "giraffe-files"
   }]
 }
