@@ -156,8 +156,8 @@ export function openHandoff({
   async function upload(file) {
     invalidateInspection()
     await flush()
-    if (cloud && file.size > 16 * 1024 * 1024)
-      throw Error('16 MiB 이하의 .blend 파일을 선택하세요.')
+    if (cloud && file.size > 96 * 1024 * 1024)
+      throw Error('96 MiB 이하의 .blend 파일을 선택하세요.')
     if (!file.name.toLowerCase().endsWith('.blend'))
       throw Error('.blend 파일 하나를 선택하세요.')
     const result = cloud
@@ -277,7 +277,7 @@ export function openHandoff({
         ? '다른 .blend 파일 선택'
         : '.blend 파일을 끌어놓거나 선택',
       description: cloud
-        ? '현재 공개본에서 수정한 .blend · 최대 16 MiB'
+        ? '현재 공개본에서 수정한 .blend · 최대 96 MiB'
         : '외부 데이터를 패킹해 저장한 전체 파일 하나',
       onFile: (file) => task('파일 올리는 중…', () => upload(file)),
     })

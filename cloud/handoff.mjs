@@ -1,4 +1,4 @@
-import { asset, commit, reject, saveDraft } from './state.mjs'
+import { asset, commit, largeFile, largeFileLimit, reject, saveDraft } from './state.mjs'
 import {
   compareHandoff,
   handoffCandidate,
@@ -45,7 +45,7 @@ export async function uploadedScene(db, current, req, route, io) {
     return response
   }
   if (route === 'admin/upload' && req.method === 'POST') {
-    const bytes = await body(req, limit)
+    const bytes = await body(req, largeFile('source/') ? largeFileLimit : limit)
     checkBlend(bytes)
     const id = crypto.randomUUID()
     const next = {

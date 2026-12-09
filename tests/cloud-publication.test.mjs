@@ -17,6 +17,8 @@ import {
   readVersion,
   reviewed,
   saveDraft,
+  sweepLargeFiles,
+  useLargeFiles,
   world,
 } from '../cloud/state.mjs'
 import { publisherVersion } from '../shared/helper-connection.mjs'
@@ -859,4 +861,71 @@ test('a revision change between staging batches leaves no partial file or catalo
   assert.deepEqual((await world(db)).state, winner)
   assert.equal(await db.prepare("SELECT value FROM settings WHERE name='loser'").first(), undefined)
   assert.equal((await db.prepare("SELECT count(*) AS n FROM files WHERE name GLOB 'upload-stage/*'").first()).n, 0)
+})
+
+function memoryBucket() {
+  const objects = new Map()
+  return {
+    objects,
+    async put(key, bytes) {
+      objects.set(key, { bytes: Buffer.from(bytes), uploaded: new Date() })
+    },
+    async get(key) {
+      const o = objects.get(key)
+      return o && { body: new Blob([o.bytes]).stream(), size: o.bytes.length }
+    },
+    async list({ prefix }) {
+      return {
+        objects: [...objects]
+          .filter(([key]) => key.startsWith(prefix))
+          .map(([key, o]) => ({ key, uploaded: o.uploaded })),
+        truncated: false,
+      }
+    },
+    async delete(keys) {
+      for (const key of keys) objects.delete(key)
+    },
+  }
+}
+
+test('Blender 원본은 R2에 두고 참조가 끊긴 지 한 시간이 지난 파일만 지운다', async () => {
+  const bucket = memoryBucket()
+  useLargeFiles(bucket)
+  try {
+    const state = {
+      draft: { id: 'edit', model: 'm1' },
+      published: { id: 'live', model: 'm1', blend: 'blend/b1' },
+      job: null,
+    }
+    const db = store(state)
+    const original = Buffer.alloc(20 * 1024 * 1024, 7)
+    await commit(db, 0, state, { name: 'source/m1', bytes: original })
+    assert.equal(
+      db.prepare("SELECT count(*) AS n FROM files WHERE name='source/m1'").first('n'),
+      0,
+    )
+    const served = await asset(db, 'source/m1')
+    assert.equal(served.headers.get('Content-Length'), String(original.length))
+    assert.ok(Buffer.from(await served.arrayBuffer()).equals(original))
+
+    await bucket.put('source/orphan', Buffer.from('x'))
+    await bucket.put('blend/b1', Buffer.from('y'))
+    await sweepLargeFiles(db)
+    assert.ok(bucket.objects.has('source/orphan'), '방금 올린 파일은 남긴다')
+    bucket.objects.get('source/orphan').uploaded = new Date(Date.now() - 2 * 3600000)
+    bucket.objects.get('blend/b1').uploaded = new Date(Date.now() - 2 * 3600000)
+    await sweepLargeFiles(db)
+    assert.deepEqual([...bucket.objects.keys()].sort(), ['blend/b1', 'source/m1'])
+  } finally {
+    useLargeFiles(null)
+  }
+})
+
+test('R2가 없으면 16 MiB를 넘는 Blender 파일을 거절한다', async () => {
+  const state = { draft: { id: 'edit', model: 'm1' }, published: { id: 'live' }, job: null }
+  const db = store(state)
+  await assert.rejects(
+    commit(db, 0, state, { name: 'source/m1', bytes: Buffer.alloc(17 * 1024 * 1024) }),
+    /저장소가 연결되지 않았습니다/,
+  )
 })

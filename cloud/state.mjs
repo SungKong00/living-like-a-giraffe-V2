@@ -112,9 +112,27 @@ function fileRows(db, name, bytes, version, from = 0, to = bytes.length) {
   return rows
 }
 
+// Full Blender files outgrow D1. With an R2 binding they live there under the
+// same names; the D1 transaction still decides which state references them.
+// The binding is deployment configuration, identical for every request.
+let bucket = null
+export function useLargeFiles(binding) {
+  bucket = binding ?? null
+}
+const blobName = /^(source|blend)\//
+export const largeFile = (name) => !!bucket && blobName.test(name)
+export const largeFileLimit = 96 * 1024 * 1024
+
 // Large files cross D1 in bounded requests under an unservable name. Only the
 // final transaction makes their complete bytes and referencing state visible.
 export async function commit(db, version, state, file, setting, records = []) {
+  if (file && largeFile(file.name)) {
+    // Content outlives a failed commit only until the next draft save sweeps it.
+    await bucket.put(file.name, file.bytes)
+    return commitWorld(db, version, state, null, setting, records)
+  }
+  if (file && blobName.test(file.name) && file.bytes.length > 16 * 1024 * 1024)
+    reject(413, '이 크기의 Blender 파일을 보관할 저장소가 연결되지 않았습니다.')
   let staged
   try {
     if (file?.bytes.length > 2 * fileBatchParts * filePartSize) {
@@ -208,9 +226,57 @@ async function commitWorld(db, version, state, file, setting, records, staged) {
   const results = await db.batch(statements)
   if (!results[change].meta.changes)
     reject(409, '다른 변경이 먼저 저장되었습니다. 다시 확인하세요.')
+  await sweepLargeFiles(db).catch(() => {})
+}
+
+// Names a draft, publication, review or saved version can still reach.
+async function referencedLarge(db) {
+  const { results } = await db
+    .prepare(`SELECT 'source/' || value AS name FROM (
+      SELECT json_extract(data,'$.draft.model') AS value FROM world UNION
+      SELECT json_extract(data,'$.published.model') FROM world UNION
+      SELECT json_extract(data,'$.previous.model') FROM world UNION
+      SELECT json_extract(data,'$.incoming.id') FROM world UNION
+      SELECT model FROM draft_versions)
+    UNION SELECT value FROM (
+      SELECT json_extract(data,'$.published.blend') AS value FROM world UNION
+      SELECT json_extract(data,'$.previous.blend') FROM world UNION
+      SELECT json_extract(data,'$.job.blend') FROM world)`)
+    .all()
+  return new Set(results.map((r) => r.name))
+}
+
+export async function sweepLargeFiles(db) {
+  if (!bucket) return
+  const keep = await referencedLarge(db)
+  for (const prefix of ['source/', 'blend/']) {
+    let cursor
+    do {
+      const page = await bucket.list({ prefix, cursor })
+      // An upload is written before the commit that references it.
+      const stale = page.objects
+        .filter((o) => !keep.has(o.key) && Date.now() - o.uploaded > 3600000)
+        .map((o) => o.key)
+      if (stale.length) await bucket.delete(stale)
+      cursor = page.truncated ? page.cursor : undefined
+    } while (cursor)
+  }
 }
 
 export async function asset(db, name, publicAsset = false) {
+  if (largeFile(name)) {
+    const object = await bucket.get(name)
+    // Files stored before R2 remain in D1 until their revision is dropped.
+    if (object)
+      return new Response(object.body, {
+        headers: {
+          'Content-Type': 'application/octet-stream',
+          'Content-Length': String(object.size),
+          'Cache-Control': 'private, no-store',
+          'X-Content-Type-Options': 'nosniff',
+        },
+      })
+  }
   const { results } = await db
     .prepare('SELECT content FROM files WHERE name=? ORDER BY part')
     .bind(name)

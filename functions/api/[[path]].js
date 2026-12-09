@@ -39,6 +39,9 @@ import {
   readVersion,
   saveDraft,
   world,
+  useLargeFiles,
+  largeFile,
+  largeFileLimit,
 } from '../../cloud/state.mjs'
 import { validateResult } from '../../cloud/glb.mjs'
 
@@ -71,18 +74,23 @@ async function body(req, maximum) {
     reject(413, '파일이 너무 큽니다.')
   const reader = req.body?.getReader()
   if (!reader) reject(400, '본문이 필요합니다.')
+  // Full Blender files approach the isolate's memory; hold one copy only.
+  const declared = Number(req.headers.get('Content-Length'))
+  const whole = declared > 0 ? Buffer.allocUnsafe(declared) : null
   const chunks = []
   let total = 0
   while (true) {
     const { done, value } = await reader.read()
     if (done) break
-    total += value.length
-    if (total > maximum) {
+    if (total + value.length > maximum || (whole && total + value.length > declared)) {
       await reader.cancel()
       reject(413, '파일이 너무 큽니다.')
     }
-    chunks.push(value)
+    if (whole) whole.set(value, total)
+    else chunks.push(value)
+    total += value.length
   }
+  if (whole) return total === declared ? whole : whole.subarray(0, total)
   return Buffer.concat(chunks, total)
 }
 const input = async (req) =>
@@ -201,7 +209,7 @@ async function helper(db, req, route, current) {
     return inspectResult(db, current, req, { body, json, limit })
   if (inspecting) reject(404, '작업을 찾을 수 없습니다.')
   if (action === 'blend' && req.method === 'PUT') {
-    const bytes = await body(req, limit)
+    const bytes = await body(req, largeFile('blend/') ? largeFileLimit : limit)
     checkBlend(bytes)
     const name = 'blend/' + digest(bytes)
     await commit(
@@ -245,6 +253,7 @@ async function helper(db, req, route, current) {
 }
 
 async function handle({ request: req, env, params, waitUntil, next }) {
+  useLargeFiles(env.FILES)
   const db = env.STUDIO,
     route = [].concat(params.path || []).join('/')
   const url = new URL(req.url),
