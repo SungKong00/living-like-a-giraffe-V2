@@ -1,3 +1,4 @@
+import { characterClips } from '../shared/character-route.mjs'
 import { characterLayer, screenPolicy } from './characters/index.js'
 
 // Characters of the published world in the visitor scene. Their files come
@@ -14,15 +15,18 @@ export function visitorCharacters(world, state, { onPage } = {}) {
     standIn: false,
     shadows: true,
     // Small on screen, a character is drawn at a reduced level.
-    policy: screenPolicy(world, { lods: true, budget: true }),
-    onLoad() {
-      layer.update(state.layout)
-      world.wake()
-    },
+    policy: screenPolicy(world, { lods: true, budget: true, stream: true }),
   })
+  const aliases = sheet.motionFiles ?? {}
+  const allowed = new Set(sheet.files ?? [])
+  const motionIds = new Set(
+    [state.layout.defaults?.character, ...list].flatMap(characterClips).map((clip) => clip.split('/')[0]),
+  )
   layer.setLibrary({
     models: Object.entries(sheet.models).map(([id, m]) => ({ id, ...m })),
-    motions: [],
+    motions: [...motionIds]
+      .map((id) => ({ id, file: aliases[id] ?? id }))
+      .filter(({ file }) => allowed.has(file)),
     fallback: sheet.fallback,
   })
   layer.update(state.layout)

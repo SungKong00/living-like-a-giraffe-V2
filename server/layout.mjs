@@ -1,3 +1,4 @@
+import { validColorPart } from '../shared/wear-colors.mjs'
 import { giraffeDimensions } from '../shared/giraffe-proportions.mjs'
 import { sourceDifference, sourceValues } from '../shared/source-lights.mjs'
 import { lightLimit, lightWithDefaults } from '../shared/studio-lights.mjs'
@@ -177,6 +178,7 @@ const route = z.strictObject({
     })
     .optional(),
 })
+const wearColorValue = z.string().regex(/^#[0-9a-f]{6}$/)
 const wearId = z.string().min(1).max(40)
 // Characters never round-trip through Blender, so their own motion and speed
 // overrides live on the character. A missing field follows
@@ -213,7 +215,15 @@ const character = z.strictObject({
   wear: z.array(wearId).max(20).optional(),
   // Per wearable, the colour of its painted materials and its fit values.
   // Both stay when the wearable comes off, so wearing it again restores them.
-  colors: z.record(wearId, z.string().regex(/^#[0-9a-f]{6}$/)).optional(),
+  colors: z
+    .record(
+      wearId,
+      z.union([
+        wearColorValue,
+        z.record(z.string().refine(validColorPart), wearColorValue),
+      ]),
+    )
+    .optional(),
   fit: z
     .record(
       wearId,

@@ -1,6 +1,7 @@
 import { exportHandoff } from './blend-handoff.mjs'
 import { compareHandoff } from './compare-handoff.mjs'
 import fs from 'node:fs'
+import { castKey } from '../shared/character-delivery.mjs'
 import path from 'node:path'
 import { randomUUID } from 'node:crypto'
 import { studioFile, buildStudioAsset } from './studio-asset.mjs'
@@ -13,7 +14,8 @@ import { cachedLighting, bakeLighting } from './baked-lighting.mjs'
 export class Jobs {
   #tail = Promise.resolve()
   #downloads = new Map()
-  constructor(store) {
+  constructor(store, prepareCast = async () => undefined) {
+    this.prepareCast = prepareCast
     this.store = store
   }
   #enqueue(fn) {
@@ -21,19 +23,27 @@ export class Jobs {
     this.#tail = next.catch(() => {})
     return next
   }
-  publish(expected) {
-    return this.#schedule(this.store.beginPublication(expected))
+  publish(expected, sheet) {
+    return this.#schedule(
+      this.store.beginPublication(expected, castKey(sheet)),
+      sheet,
+    )
   }
-  prepareReview(expected) {
-    return this.#schedule(this.store.beginReview(expected))
+  prepareReview(expected, sheet) {
+    return this.#schedule(
+      this.store.beginReview(expected, castKey(sheet)),
+      sheet,
+    )
   }
-  #schedule(ticket) {
+  #schedule(ticket, sheet) {
     if (ticket.snapshot)
       this.#enqueue(async () => {
         if (!ticket.isCurrent()) return
         try {
+          const cast = await this.prepareCast(ticket.snapshot.layout, sheet)
+          if (!ticket.isCurrent()) return
           await bakeLighting(ticket.snapshot, ticket.stage)
-          ticket.complete()
+          ticket.complete(cast)
         } catch (error) {
           ticket.fail(error)
         }

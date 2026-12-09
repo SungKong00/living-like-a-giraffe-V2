@@ -97,30 +97,62 @@ export async function saveDraft(
   return next.draft
 }
 
-// All changes, including the bytes a new pointer references, commit together.
-// Guard each insert as well as the pointer when concurrent requests race.
+const filePartSize = 512 * 1024
+const fileBatchParts = 8
+const stagePrefix = 'upload-stage/'
+
+function fileRows(db, name, bytes, version, from = 0, to = bytes.length) {
+  const rows = []
+  for (let offset = from; offset < to; offset += filePartSize)
+    rows.push(
+      db
+        .prepare('INSERT OR IGNORE INTO files SELECT ?,?,? WHERE (SELECT version FROM world WHERE id=1)=?')
+        .bind(name, offset / filePartSize, bytes.subarray(offset, offset + filePartSize).toString('base64'), version),
+    )
+  return rows
+}
+
+// Large files cross D1 in bounded requests under an unservable name. Only the
+// final transaction makes their complete bytes and referencing state visible.
 export async function commit(db, version, state, file, setting, records = []) {
+  let staged
+  try {
+    if (file?.bytes.length > 2 * fileBatchParts * filePartSize) {
+      staged = stagePrefix + Date.now() + '/' + crypto.randomUUID()
+      const expiry = stagePrefix + (Date.now() - 60 * 60 * 1000) + '/'
+      await db.prepare('DELETE FROM files WHERE name >= ? AND name < ?').bind(stagePrefix, expiry).run()
+      const groupSize = fileBatchParts * filePartSize
+      for (let start = 0; start < file.bytes.length; start += groupSize) {
+        const rows = fileRows(db, staged, file.bytes, version, start, Math.min(file.bytes.length, start + groupSize))
+        const results = await db.batch(rows)
+        if (results.some((r) => !r.meta.changes))
+          reject(409, '다른 변경이 먼저 저장되었습니다. 다시 확인하세요.')
+      }
+    }
+    await commitWorld(db, version, state, file, setting, records, staged)
+  } finally {
+    if (staged) {
+      try {
+        await db.prepare('DELETE FROM files WHERE name=?').bind(staged).run()
+      } catch {
+        // A future upload also cleans expired staging rows.
+      }
+    }
+  }
+}
+
+async function commitWorld(db, version, state, file, setting, records, staged) {
   const data = JSON.stringify(state)
   if (Buffer.byteLength(data) > 1850000)
     reject(413, '저장할 월드 데이터가 너무 큽니다.')
   const statements = [...records]
-  if (file) {
-    const size = 512 * 1024
-    for (let offset = 0; offset < file.bytes.length; offset += size) {
-      statements.push(
-        db
-          .prepare(
-            'INSERT OR IGNORE INTO files SELECT ?,?,? WHERE (SELECT version FROM world WHERE id=1)=?',
-          )
-          .bind(
-            file.name,
-            offset / size,
-            file.bytes.subarray(offset, offset + size).toString('base64'),
-            version,
-          ),
-      )
-    }
-  }
+  if (staged)
+    statements.push(
+      db.prepare('INSERT OR IGNORE INTO files SELECT ?,part,content FROM files WHERE name=? AND (SELECT version FROM world WHERE id=1)=?')
+        .bind(file.name, staged, version),
+    )
+  else if (file)
+    statements.push(...fileRows(db, file.name, file.bytes, version))
   if (setting)
     statements.push(
       db
@@ -144,6 +176,7 @@ export async function commit(db, version, state, file, setting, records = []) {
       SELECT 'baked/' || coalesce(json_extract(data,'$.published.asset'),'') FROM world
       UNION SELECT 'baked/' || coalesce(json_extract(data,'$.previous.asset'),'') FROM world
       UNION SELECT 'baked/' || coalesce(json_extract(data,'$.job.asset'),'') FROM world
+      UNION SELECT 'baked/' || coalesce(json_extract(data,'$.job.reuseAsset'),'') FROM world
     )`),
   )
   // Old draft versions still need their Blender source, catalog and editor mesh.
@@ -212,6 +245,7 @@ export function reviewed(state, id) {
     ...state.draft,
     asset: j.asset,
     blend: j.blend,
+    ...(j.bakeKey && { bakeKey: j.bakeKey }),
     ...(j.cast && { cast: j.cast }),
   }
 }
@@ -221,6 +255,7 @@ export function complete(state, assetId) {
     ...state.draft,
     asset: assetId,
     blend: state.job.blend,
+    ...(state.job.bakeKey && { bakeKey: state.job.bakeKey }),
     ...(state.job.cast && { cast: state.job.cast }),
   }
   const job = {

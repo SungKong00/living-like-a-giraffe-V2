@@ -1,3 +1,5 @@
+import { lodInfo as lodOf, characterLevels } from './character-levels.mjs'
+import { attachWearables, characterFileKind, wearId } from './character-import.mjs'
 import { characterSheet } from './character-sheet.mjs'
 import { characterClips } from './character-route.mjs'
 import { randomBytes } from 'node:crypto'
@@ -7,6 +9,7 @@ import { wearSlot } from './wear-slots.mjs'
 
 export const BUILTIN = 'riragi'
 export const BIPED = 'riragi-biped'
+import { validColorPart } from './wear-colors.mjs'
 const reject = (message) => Object.assign(Error(message), { status: 422 })
 const jointsOf = (doc) => [
   ...new Set(
@@ -21,18 +24,21 @@ const jointsOf = (doc) => [
 const wearLabels = { cape: '케이프', flower: '꽃' }
 function wearablesOf(doc) {
   const found = new Map()
+  const skin = new Map()
   for (const node of doc.getRoot().listNodes()) {
     const extras = node.getExtras() ?? {}
     const name = node.getName()
     // A reduced level dresses with the wearable it stands in for.
     if (lodOf(node)) continue
-    const tag =
-      typeof extras.wearable === 'string' && extras.wearable.trim()
-        ? extras.wearable.trim()
-        : name.startsWith('Wear.')
-          ? name.slice(5)
-          : null
-    if (!tag) continue
+    const tag = wearId(node)
+    if (!tag) {
+      if (node.getMesh() && typeof extras.hiddenByWear === 'string')
+        for (const id of namesOf(extras.hiddenByWear)) {
+          if (!skin.has(id)) skin.set(id, [])
+          skin.get(id).push(name)
+        }
+      continue
+    }
     const id = tag.slice(0, 40)
     if (!found.has(id))
       found.set(id, {
@@ -51,6 +57,7 @@ function wearablesOf(doc) {
   }
   return [...found.values()].map(({ parts, named, ...w }) => ({
     ...w,
+    ...(skin.has(w.id) && { coveredSkin: skin.get(w.id) }),
     ...looksOf(parts, named),
   }))
 }
@@ -87,6 +94,37 @@ function looksOf(parts, named) {
       }
     })
   const materials = [...area.keys()]
+  const partsById = new Map()
+  for (const material of materials) {
+    const { colorPart: id, colorLabel: label } = material.getExtras()
+    if (id === undefined && label === undefined) continue
+    const name = material.getName()
+    if (
+      !validColorPart(id) ||
+      typeof label !== 'string' ||
+      !label.trim() ||
+      label.length > 48 ||
+      !name
+    )
+      throw reject('색 부위에는 유효한 ID, 이름표와 재질 이름이 필요합니다.')
+    if (
+      materials.some((other) => other !== material && other.getName() === name)
+    )
+      throw reject('색 부위의 재질 이름이 중복됩니다.')
+    const part = partsById.get(id) ?? {
+      id,
+      label,
+      materials: [],
+      color: hexColor(material.getBaseColorFactor()),
+    }
+    if (part.label !== label)
+      throw reject('같은 색 부위의 이름표가 서로 다릅니다.')
+    part.materials.push(name)
+    partsById.set(id, part)
+  }
+  const supportedFits = Object.keys(wearFits).filter((key) => fits.has(key))
+  if (partsById.size)
+    return { colorParts: [...partsById.values()], fits: supportedFits }
   const chosen = named.length
     ? materials.filter((m) => named.includes(m.getName()))
     : [...area]
@@ -102,7 +140,7 @@ function looksOf(parts, named) {
           },
         }
       : {}),
-    fits: Object.keys(wearFits).filter((key) => fits.has(key)),
+    fits: supportedFits,
   }
 }
 // glTF colour factors are linear; the studio shows sRGB hex.
@@ -124,41 +162,12 @@ const hexColor = (factor) =>
 // exists and both are bound to the same skeleton. One merged mesh can stand
 // in for several nodes: its custom property `lodCovers` names the others
 // (a list, or names separated by commas), which are hidden while it shows.
-export const lodLevels = Object.freeze([1, 2])
-function lodOf(node) {
-  const extras = node.getExtras() ?? {}
-  const level = Number(extras.lod)
-  if (lodLevels.includes(level) && typeof extras.lodOf === 'string')
-    return { level, of: extras.lodOf.trim() }
-  const named = /^LOD([12])\.(.+)$/.exec(node.getName())
-  return named ? { level: Number(named[1]), of: named[2] } : null
-}
+export { lodLevels } from './character-levels.mjs'
+
 function lodsOf(doc) {
-  const nodes = doc.getRoot().listNodes()
-  const lods = []
-  const orphans = []
-  for (const node of nodes) {
-    const lod = lodOf(node)
-    if (!lod) continue
-    const name = node.getName()
-    const original = nodes.find((n) => n.getName() === lod.of && !lodOf(n))
-    const listed = (node.getExtras() ?? {}).lodCovers
-    const covers = (
-      Array.isArray(listed) ? listed : String(listed ?? '').split(',')
-    )
-      .map((other) => String(other).trim())
-      .filter((other) => other && other !== lod.of)
-    const known = (other) =>
-      nodes.some((n) => n.getName() === other && !lodOf(n))
-    if (
-      original &&
-      original.getSkin() === node.getSkin() &&
-      covers.every(known)
-    )
-      lods.push({ ...lod, node: name, ...(covers.length ? { covers } : {}) })
-    else orphans.push(name)
-  }
-  return { lods, lodOrphans: orphans }
+  return characterLevels(doc.getRoot().listNodes().map(node => ({
+    name: node.getName(), extras: node.getExtras(), skin: node.getSkin(),
+  })))
 }
 // Vertices marked to keep their shape under clay (see clay-protect-loader).
 const protects = (doc) =>
@@ -234,17 +243,21 @@ export function characterCatalog({
   persist,
   store,
   parse,
+  load,
+  encode,
   bundledEntries,
   isBuiltin,
   layouts,
+  hiddenModelIds = () => [],
 }) {
   // Node names a motion animates that a model's skeleton has.
   const matching = (motion, joints) =>
     motion.targets.filter((name) => joints.includes(name)).length
 
   // What the studio sees: no internal joint lists.
-  async function view(library = read()) {
+  async function view(library = read(), includeHidden = false) {
     const bundled = await bundledEntries()
+    const hidden = new Set(includeHidden ? [] : hiddenModelIds())
     const models = [
       ...bundled.map(({ model }) => ({
         ...model,
@@ -253,11 +266,11 @@ export function characterCatalog({
           : library.builtins?.[model.id]),
       })),
       ...library.models,
-    ]
+    ].filter((m) => !hidden.has(m.id))
     const motions = [
       ...bundled.map((entry) => entry.motion).filter(Boolean),
       ...library.motions,
-    ]
+    ].filter((motion) => !hidden.size || (!hidden.has(motion.model ?? motion.id) && models.some((model) => matching(motion, model.joints))))
     return {
       models: models.map((m) => ({
         id: m.id,
@@ -282,6 +295,7 @@ export function characterCatalog({
       })),
       motions: motions.map((m) => ({
         id: m.id,
+        ...(m.file && m.file !== m.id ? { file: m.file } : {}),
         name: m.name,
         clips: m.clips,
         targets: m.targets.length,
@@ -323,7 +337,7 @@ export function characterCatalog({
   }
   // Layouts include editable, published and saved versions using the library.
   async function usage(test) {
-    const fallback = (await view()).fallback
+    const fallback = (await view(read(), true)).fallback
     let count = 0
     for (const layout of await layouts()) {
       const list = layout?.characters ?? layout?.giraffes ?? []
@@ -348,7 +362,12 @@ export function characterCatalog({
       )
   }
   // A motion's embedded actions and their checks against a parsed model.
+  function requireSource(doc) {
+    if (doc.getRoot().listScenes().some(s => s.getExtras().characterDelivery))
+      throw reject('편집 원본 GLB를 선택하세요. 전달용 파일에는 원본 의상이나 동작이 빠질 수 있습니다.')
+  }
   function rigged(doc) {
+    requireSource(doc)
     if (!doc.getRoot().listSkins().length)
       throw reject(
         '리깅된 모델이 아닙니다. 아마추어와 스킨이 포함된 GLB를 올리세요.',
@@ -359,24 +378,44 @@ export function characterCatalog({
 
   return {
     list: view,
-    sheet: async (layout) => characterSheet(layout, await view()),
-    async addModel(buffer, name = '캐릭터 모델') {
-      const doc = await parse(buffer)
+    sheet: async (layout) => characterSheet(layout, await view(read(), true)),
+    async importFile(buffer, name, target) {
+      const source = await parse(buffer)
+      requireSource(source)
+      const kind = characterFileKind(source)
+      if (kind === 'model') return { kind, ...await this.addModel(buffer, name, source) }
+      if (kind === 'motion') return { kind, library: await this.addMotion(buffer, name, source) }
+      const visible = (await view()).models.filter((m) => !m.builtin)
+      const model = target ? visible.find((m) => m.id === target) : visible.length === 1 ? visible[0] : null
+      if (!model) throw reject('자료실에서 옷을 추가할 편집 가능한 모델을 선택하세요.')
+      const base = await parse(await load(model.file))
+      await attachWearables(base, source)
+      const facts = modelFacts(base)
+      const bytes = await encode(base)
+      const library = read()
+      const current = library.models.find((m) => m.id === model.id)
+      if (current?.file !== model.file)
+        throw Object.assign(Error('모델이 변경되었습니다. 최신 모델에서 다시 올리세요.'), { status: 409 })
+      // Keep clips keyed to their existing immutable motion file, including
+      // references in drafts and saved layouts. Only the drawing asset changes.
+      Object.assign(current, facts, { measured: current.measured ?? facts.measured, file: store(bytes), bytes: bytes.byteLength })
+      return { kind, id: current.id, library: await save(library) }
+    },
+    async addModel(buffer, name = '캐릭터 모델', source) {
+      const doc = source ?? await parse(buffer)
       rigged(doc)
+      const facts = modelFacts(doc)
       const library = read()
       const file = store(buffer)
       // The same file uploaded again lists the model it already is.
       const known = library.models.find((m) => m.file === file)
-      const id =
-        known?.id ??
-        (library.models.some((m) => m.id === file) ? freeId(library) : file)
-      library.models = library.models.filter((m) => m.id !== id)
+      if (known) return { id: known.id, library: await view(library) }
+      const id = library.models.some((m) => m.id === file) ? freeId(library) : file
       library.models.push({
-        ...known,
         id,
         file,
-        name: cleanName(known ? known.name : name, '캐릭터 모델'),
-        ...modelFacts(doc),
+        name: cleanName(name, '캐릭터 모델'),
+        ...facts,
         bytes: buffer.length,
       })
       // Actions exported with the model are motions for it too.
@@ -393,24 +432,41 @@ export function characterCatalog({
      * embedded motion's old and new file IDs so the studio can move characters
      * that played it.
      */
-    async replaceModel(id, buffer) {
+    async replaceModel(id, buffer, { wardrobe = false } = {}) {
       if (isBuiltin(id))
         throw reject(
           '기본 모델은 교체할 수 없습니다. 새 모델로 올린 뒤 캐릭터의 모델을 바꾸세요.',
         )
+      const doc = await parse(buffer)
       const library = read()
       const model = library.models.find((m) => m.id === id)
       if (!model) throw notFound()
-      const doc = await parse(buffer)
       rigged(doc)
+      const facts = modelFacts(doc)
+      if (wardrobe) {
+        const nextIds = new Set(facts.wearables.map((w) => w.id))
+        const missing = (model.wearables ?? []).filter((w) => !nextIds.has(w.id))
+        if (missing.length)
+          throw reject('기존 옷이 빠져 있습니다. 전체 모델에 포함하세요: ' + missing.map((w) => w.label).join(', '))
+        if (!nextIds.size || !model.joints.every((name) => facts.joints.includes(name)))
+          throw reject('기존 골격과 착용물이 포함된 전체 캐릭터 GLB를 선택하세요.')
+        const current = library.motions.find((m) => m.model === id || m.id === model.file)
+        const clips = new Set(doc.getRoot().listAnimations().map((a) => a.getName()))
+        if (current?.clips.some((c) => !clips.has(c.name)))
+          throw reject('이 모델의 기존 내장 동작도 함께 내보내세요.')
+      }
       const from = model.file
       const file = store(buffer)
       if (library.models.some((m) => m.id !== id && m.file === file))
         throw reject('자료실의 다른 모델과 같은 파일입니다.')
-      Object.assign(model, { file, ...modelFacts(doc), bytes: buffer.length })
+      Object.assign(model, { file, ...facts, bytes: buffer.length })
       const embedded = library.motions.find(
         (m) => m.model === id || m.id === from,
       )
+      // A wardrobe revision changes the drawing asset. Saved layouts still
+      // point to clips in the immutable file that supplied the motion.
+      if (wardrobe && embedded && embedded.clips.length === doc.getRoot().listAnimations().length)
+        return { id, motion: null, library: await save(library) }
       library.motions = library.motions.filter(
         (m) => m.model !== id && m.id !== from && m.id !== file,
       )
@@ -421,7 +477,7 @@ export function characterCatalog({
         })
       return {
         id,
-        motion: embedded ? { from, to: file } : null,
+        motion: embedded ? { from: embedded.id, to: file } : null,
         library: await save(library),
       }
     },
@@ -438,6 +494,7 @@ export function characterCatalog({
       if (name !== undefined) {
         const clean = String(name).trim().slice(0, 100)
         if (!clean) throw reject('모델 이름을 입력하세요.')
+        for (const m of library.motions) if (m.model === id) m.name = clean
         model.name = clean
       }
       if (height !== undefined) {
@@ -479,9 +536,10 @@ export function characterCatalog({
         '모델',
       )
       const file = library.models.find((m) => m.id === id).file
+      const clipFiles = new Set([file, ...library.motions.filter((m) => m.model === id).map((m) => m.id)])
       inUse(
         await usage((c) =>
-          characterClips(c).some((clip) => String(clip).startsWith(file + '/')),
+          characterClips(c).some((clip) => clipFiles.has(String(clip).split('/')[0])),
         ),
         '동작',
       )
@@ -494,21 +552,26 @@ export function characterCatalog({
       if (library.fallback === id) delete library.fallback
       return save(library)
     },
-    async addMotion(buffer, name = '동작') {
-      const doc = await parse(buffer)
+    async addMotion(buffer, name = '동작', source) {
+      const doc = source ?? await parse(buffer)
+      requireSource(doc)
       if (!doc.getRoot().listAnimations().length)
         throw reject(
           '애니메이션이 없습니다. Blender에서 동작(액션)을 포함해 내보내세요.',
         )
+      const bundled = await bundledEntries()
       const library = read()
       const motion = motionEntry(doc, store(buffer), name)
       const models = [
-        ...(await bundledEntries()).map((e) => e.model),
+        ...bundled.map((e) => e.model),
         ...library.models,
-      ]
+      ].filter((m) => !hiddenModelIds().includes(m.id))
       // A model file uploaded again as a motion keeps its model link.
       const owner = library.motions.find((m) => m.id === motion.id)?.model
-      if (owner) motion.model = owner
+      if (owner) {
+        motion.model = owner
+        motion.name = library.models.find((m) => m.id === owner)?.name ?? motion.name
+      }
       if (models.length && !models.some((m) => matching(motion, m.joints)))
         throw reject(
           '캐릭터 모델의 관절 이름과 맞는 동작이 없습니다. 같은 아마추어에서 만든 동작인지 확인하세요.',

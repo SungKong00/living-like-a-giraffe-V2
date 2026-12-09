@@ -18,7 +18,7 @@ export const characterWardrobeThumbnails = (scene) =>
   wardrobeThumbnails(scene, adminFile)
 
 /**
- * `onLoad()` runs when a model finishes loading so characters can respawn;
+ * `onLoad()` runs after the layer has already applied the model, for UI only;
  * `onRoute(id)` when a character's route has read its clips and can walk.
  * `fileUrl(id)` gives a library file's address (the studio's by default);
  * `standIn` draws a placeholder while a model loads or is missing; `shadows`
@@ -36,20 +36,50 @@ export function characterLayer(
     policy = screenPolicy(world),
   } = {},
 ) {
-  const assets = characterAssets(world.scene, { fileUrl, onLoad })
+  const pendingModels = new Map()
+  const placements = new Map()
+  const assets = characterAssets(world.scene, { fileUrl, onModelSettled: () => notify() })
   const view = characterView(world, { standIn, shadows })
   const cast = characterCast(world, assets, policy, { onRoute })
-  world.keepDrawing(cast.animating)
+  const unwatch = world.keepDrawing(cast.animating)
   // The editor owns selection detail; the visitor optionally owns a small
   // shared budget. Neither path recreates a model or touches the cast clock.
+  let focused = null
+  let selected = null
+  let detailed = null
   let level = policy.level(0)
   let allocated = new Map()
   const applyLevel = (entry) =>
     view.setLevel(
       entry,
-      policy.detail ? (allocated.get(entry.id) ?? Math.max(1, level)) : level,
+      entry.id === focused || entry.id === detailed
+        ? 0
+        : policy.detail
+          ? (allocated.get(entry.id) ?? Math.max(1, level))
+          : level,
     )
+  let surveyed = -Infinity
+  let layoutInUse = null
+  let notifyQueued = false
+  let disposed = false
+  const notify = () => {
+    if (notifyQueued || disposed) return
+    notifyQueued = true
+    queueMicrotask(() => {
+      notifyQueued = false
+      if (disposed || !layoutInUse) return
+      update(layoutInUse)
+      world.wake()
+      onLoad?.()
+    })
+  }
   const leveled = world.scene.onBeforeRenderObservable.add(() => {
+    const now = performance.now()
+    if (policy.loadSurvey && now - surveyed >= policy.loadSurvey) {
+      surveyed = now
+      for (const { c, m, height } of placements.values())
+        requestModel(c, m, height, cast.get(c.id))
+    }
     if (policy.detail) {
       const next = policy.detail.step(performance.now(), () => {
         const project = world.characterProjection()
@@ -72,49 +102,127 @@ export function characterLayer(
     }
     for (const entry of cast.entries()) applyLevel(entry)
   })
-  world.scene.onDisposeObservable.addOnce(() =>
-    world.scene.onBeforeRenderObservable.remove(leveled),
-  )
   function release(entry) {
     cast.remove(entry)
-    view.release(entry)
+    try {
+      view.release(entry)
+    } finally {
+      entry.modelUse?.release()
+    }
   }
 
+  function dropPending(id) {
+    pendingModels.get(id)?.release()
+    pendingModels.delete(id)
+  }
+
+  function requestModel(c, m, height, entry) {
+    const priority = policy.loadPriority({
+      place: entry.root.getAbsolutePosition(),
+      height,
+      room: entry.root.parent,
+      walking: !!c.route,
+      selected: c.id === selected || c.id === focused,
+    })
+    cast.prioritize(entry, priority ?? 'nearby')
+    let next = pendingModels.get(c.id)
+    if (next && next.file !== m?.file) {
+      dropPending(c.id)
+      next = null
+    }
+    if (!priority && next?.queued) dropPending(c.id)
+    if (!m || entry.file === m.file || !priority) return priority
+    if (next) next.prioritize(priority)
+    else {
+      next = assets.acquireModel(m.id, priority)
+      if (next) {
+        pendingModels.set(c.id, next)
+        // Ready cache hits do not produce a new asset completion signal.
+        if (next.container || next.failed) notify()
+      }
+    }
+    return priority
+  }
+
+  function update(layout) {
+    if (disposed) return
+    layoutInUse = layout
+    const list = layout.characters ?? []
+    const ids = new Set(list.map((c) => c.id))
+    for (const entry of [...cast.entries()])
+      if (!ids.has(entry.id)) {
+        release(entry)
+        dropPending(entry.id)
+        placements.delete(entry.id)
+      }
+    for (const c of list) {
+      const m = assets.info(characterModel(assets.library, c))
+      const height = characterHeight(c, m)
+      placements.set(c.id, { c, m, height })
+      const pending = pendingModels.get(c.id)
+      let entry = cast.get(c.id)
+      const ready = pending?.file === m?.file ? pending?.container : null
+      if (!entry || (ready && entry.file !== pending.file) || (entry.file && !m)) {
+        // Instantiate before returning the old shared resources. Failed or
+        // superseded loads never evict the last usable model.
+        const modelUse = ready ? pending : null
+        const body = view.spawn(c, modelUse?.file ?? null, ready, m)
+        if (modelUse) pendingModels.delete(c.id)
+        if (entry) release(entry)
+        entry = cast.add(c.id, { ...body, modelUse, modelInfo: m })
+        applyLevel(entry)
+      } else if (entry.file === m?.file) {
+        entry.modelInfo = m
+      }
+      const info = entry.file ? entry.modelInfo : m
+      view.place(entry, c, info)
+      const priority = requestModel(c, m, height, entry)
+      const { neck = 1, legs = 1, body = 1, head = 1 } = c.proportions ?? {}
+      const renderedHeight = characterHeight(c, info)
+      entry.detailHeight = renderedHeight * (.42 * neck + .28 * legs + .20 * body + .10 * head)
+      if (entry.file) cast.perform(
+        entry, c, info, characterMotion(layout, c), renderedHeight, priority ?? 'nearby',
+      )
+    }
+  }
+
+  world.scene.onDisposeObservable.addOnce(() => {
+    disposed = true
+    layoutInUse = null
+    unwatch?.()
+    world.scene.onBeforeRenderObservable.remove(leveled)
+    for (const entry of [...cast.entries()]) release(entry)
+    for (const id of pendingModels.keys()) dropPending(id)
+    placements.clear()
+    assets.dispose()
+  })
+
   return Object.freeze({
-    /** Uses a new library; characters whose model left it respawn. */
+    /** Uses a new library; replaced models stay visible until ready. */
     setLibrary: assets.setLibrary,
-    update(layout) {
-      const list = layout.characters ?? []
-      for (const entry of [...cast.entries()])
-        if (!list.some((c) => c.id === entry.id)) release(entry)
-      for (const c of list) {
-        const m = assets.info(characterModel(assets.library, c))
-        const slot = assets.model(m?.id)
-        const container = slot?.container ?? null
-        let entry = cast.get(c.id)
-        // Respawn when the model or its file changed or finished loading.
-        if (entry && entry.file !== (container ? slot.file : null)) {
-          release(entry)
-          entry = null
-        }
-        if (!entry) {
-          entry = cast.add(c.id, view.spawn(c, slot?.file, container, m))
-          applyLevel(entry)
-        }
-        view.place(entry, c, m)
-        const { neck = 1, legs = 1, body = 1, head = 1 } = c.proportions ?? {}
-        const height = characterHeight(c, m)
-        // Approximate standing coverage without refreshing skinned bounds.
-        entry.detailHeight = height * (.42 * neck + .28 * legs + .20 * body + .10 * head)
-        cast.perform(
-          entry,
-          c,
-          m,
-          characterMotion(layout, c),
-          height,
-        )
+    prioritizeSelection(id) {
+      const next = id ?? null
+      if (next === selected) return
+      const previous = selected
+      selected = next
+      for (const id of [previous, next]) {
+        const placed = placements.get(id)
+        if (placed) requestModel(placed.c, placed.m, placed.height, cast.get(id))
       }
     },
+    keepDetail(id) {
+      const next = id ?? null
+      if (next === detailed) return
+      detailed = next
+      for (const entry of cast.entries()) applyLevel(entry)
+      world.wake()
+    },
+    focusPreview(id) {
+      focused = id
+      for (const entry of cast.entries()) applyLevel(entry)
+      cast.focusPreview(id)
+    },
+    update,
     /**
      * How tall character `c` stands in the scene, in metres, with the model
      * the library gives it (the stand-in's height while there is none).
@@ -128,9 +236,10 @@ export function characterLayer(
      * 'missing' when the model is gone from the library or failed to load.
      */
     state(layout, c) {
-      const slot = assets.model(characterModel(assets.library, c))
-      if (!slot || slot.failed) return 'missing'
-      return cast.get(c.id)?.file === slot.file ? 'ready' : 'loading'
+      const model = assets.info(characterModel(assets.library, c))
+      const pending = pendingModels.get(c.id)
+      if (!model || (pending?.file === model.file && pending.failed)) return 'missing'
+      return cast.get(c.id)?.file === model.file ? 'ready' : 'loading'
     },
     proportionDimensions: (id) => cast.get(id)?.proportions?.dimensions,
     /**
@@ -157,9 +266,10 @@ export function characterLayer(
     /** How many characters there are and how many compute a pose each frame. */
     stats: () => ({
       ...cast.stats(),
+      assets: assets.stats(),
       ...(policy.detail
         ? { original: [...allocated.values()].filter((v) => v === 0).length }
-        : {}),
+        : { level }),
     }),
     /** True while the character is playing a clip (for tests and the inspector). */
     playing: cast.playing,

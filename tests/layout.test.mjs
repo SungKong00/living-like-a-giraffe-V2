@@ -181,8 +181,12 @@ test('캐릭터 옷의 색과 핏은 형식과 범위를 검증하고 그대로 
     colors: { 'track-pants': '#336655' },
     fit: { 'track-pants': { leg_width: 0.6, body_ease: 0 } },
   }
+  const parts = { pants: { belt: '#662233', main: '#336655' } }
+  assert.deepEqual(saved({ colors: parts }).colors, parts)
   assert.deepEqual({ colors: saved(look).colors, fit: saved(look).fit }, look)
   for (const wrong of [
+    { colors: { 'track-pants': { 'bad id': '#112233' } } },
+    { colors: { 'track-pants': { cuff: 'red' } } },
     { colors: { 'track-pants': 'red' } },
     { colors: { 'track-pants': '#ABCDEF' } },
     { fit: { 'track-pants': { leg_width: 1.5 } } },

@@ -30,7 +30,9 @@ const building = (job) => ['대기', '베이크', '최적화'].includes(job?.sta
 export class WorldStore {
   #file = path.join(root, 'state.json')
   #state
-  constructor() {
+  #castAvailable
+  constructor(castAvailable = () => true) {
+    this.#castAvailable = castAvailable
     if (fs.existsSync(this.#file)) this.#state = json(this.#file)
     else {
       const draft = {
@@ -109,13 +111,13 @@ export class WorldStore {
     this.#record(next, records)
     return next.draft
   }
-  beginReview(expected) {
-    return this.#begin(expected, 'review')
+  beginReview(expected, castKey) {
+    return this.#begin(expected, 'review', castKey)
   }
-  beginPublication(expected) {
-    return this.#begin(expected, 'publish')
+  beginPublication(expected, castKey) {
+    return this.#begin(expected, 'publish', castKey)
   }
-  #begin(expected, kind) {
+  #begin(expected, kind, castKey) {
     const { draft, job, published } = this.#state
     if (draft.id !== expected) throw conflict('저장된 최신 초안을 확인하세요.')
     if (kind === 'review' && job?.kind === 'publish' && building(job))
@@ -127,14 +129,18 @@ export class WorldStore {
       (building(job) || job.status === '검토 가능')
     )
       throw conflict('준비한 결과를 열고 그 화면에서 공개하세요.')
-    if (job?.revision === expected && job.kind === kind) {
+    if (
+      job?.revision === expected &&
+      job.kind === kind &&
+      (job.castKey ?? null) === (castKey ?? null)
+    ) {
       if (building(job)) return { id: job.id }
-      if (job.status === '검토 가능' && this.#assetExists(job.asset))
+      if (job.status === '검토 가능' && this.#assetExists(job.asset) && this.#castAvailable(job.cast))
         return { id: job.id }
       if (
         kind === 'publish' &&
         job.status === '공개 완료' &&
-        published.asset === cachedLighting(draft)
+        published.asset === cachedLighting(draft) && this.#castAvailable(published.cast)
       )
         return { id: job.id }
     }
@@ -142,7 +148,13 @@ export class WorldStore {
     const id = randomUUID()
     this.#save({
       ...this.#state,
-      job: { id, kind, revision: expected, status: '대기' },
+      job: {
+        id,
+        kind,
+        revision: expected,
+        ...(castKey && { castKey }),
+        status: '대기',
+      },
     })
     // The worker can complete only this request. The authoritative snapshot and
     // destination never cross the callback boundary.
@@ -159,8 +171,16 @@ export class WorldStore {
       snapshot: structuredClone(draft),
       stage: (next, percent) => {
         if (!active()) return
-        if (next === '베이크' && this.#state.job.status === next && Number.isInteger(percent)) {
-          if (percent >= 0 && percent <= 100 && percent > (this.#state.job.bakePercent ?? -1))
+        if (
+          next === '베이크' &&
+          this.#state.job.status === next &&
+          Number.isInteger(percent)
+        ) {
+          if (
+            percent >= 0 &&
+            percent <= 100 &&
+            percent > (this.#state.job.bakePercent ?? -1)
+          )
             this.#state.job.bakePercent = percent
           return
         }
@@ -169,9 +189,13 @@ export class WorldStore {
           throw Error('잘못된 빌드 단계입니다.')
         status(next)
       },
-      complete: () => {
+      complete: (cast) => {
         if (!active()) return
-        const snapshot = { ...draft, asset: cachedLighting(draft) }
+        const snapshot = {
+          ...draft,
+          asset: cachedLighting(draft),
+          ...(cast !== undefined && { cast }),
+        }
         if (!snapshot.asset) throw Error('검증된 렌더 파일이 없습니다.')
         if (kind === 'publish') this.#publish(snapshot)
         else
@@ -180,6 +204,7 @@ export class WorldStore {
             job: {
               ...this.#state.job,
               status: '검토 가능',
+              ...(cast !== undefined && { cast }),
               asset: snapshot.asset,
             },
           })
@@ -201,12 +226,16 @@ export class WorldStore {
       throw conflict(
         '초안이나 검토 대상이 변경되었습니다. 최신 초안의 결과를 다시 확인하세요.',
       )
-    if (!this.#assetExists(job.asset)) {
-      const error = '렌더 파일이 없습니다. 구운 결과를 다시 준비하세요.'
+    if (!this.#assetExists(job.asset) || !this.#castAvailable(job.cast)) {
+      const error = '구운 월드 또는 캐릭터 파일이 없습니다. 구운 결과를 다시 준비하세요.'
       this.#save({ ...this.#state, job: { ...job, status: '실패', error } })
       throw conflict(error)
     }
-    return structuredClone({ ...draft, asset: job.asset })
+    return structuredClone({
+      ...draft,
+      asset: job.asset,
+      ...(Object.hasOwn(job, 'cast') && { cast: job.cast }),
+    })
   }
   approveReview(id) {
     const { job } = this.#state

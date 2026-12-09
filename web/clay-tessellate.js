@@ -23,20 +23,42 @@ export function tessellate(
   const position = data.position
   let count = position.length / 3
   const limit = maxEdge * maxEdge
-  const long = (a, b) =>
+  const lengthSquared = (a, b) =>
     (position[a * 3] - position[b * 3]) ** 2 +
-      (position[a * 3 + 1] - position[b * 3 + 1]) ** 2 +
-      (position[a * 3 + 2] - position[b * 3 + 2]) ** 2 >
-    limit
+    (position[a * 3 + 1] - position[b * 3 + 1]) ** 2 +
+    (position[a * 3 + 2] - position[b * 3 + 2]) ** 2
 
   let ranges = groups.map(({ start, count: n }) =>
     Array.from(indices.slice(start, start + n)),
   )
   for (let round = 0; round < rounds; round++) {
+    // Decide once per undirected edge, before writing any triangle. Spending
+    // the last vertex on one side of a shared edge would crack a bent wall.
+    const strideKey = count
+    const keyOf = (a, b) => Math.min(a, b) * strideKey + Math.max(a, b)
+    const candidates = new Map()
+    for (const tris of ranges)
+      for (let t = 0; t < tris.length; t += 3)
+        for (let e = 0; e < 3; e++) {
+          const a = tris[t + e],
+            b = tris[t + ((e + 1) % 3)]
+          const length = lengthSquared(a, b)
+          if (length > limit) candidates.set(keyOf(a, b), length)
+        }
+    const available = Math.max(0, budget - count)
+    if (!available || !candidates.size) break
+    const selected =
+      candidates.size <= available
+        ? candidates
+        : new Set(
+            [...candidates]
+              .sort((a, b) => b[1] - a[1])
+              .slice(0, available)
+              .map(([key]) => key),
+          )
     const middle = new Map()
-    let split = false
     const mid = (a, b) => {
-      const key = a < b ? a + ':' + b : b + ':' + a
+      const key = keyOf(a, b)
       let m = middle.get(key)
       if (m !== undefined) return m
       m = count++
@@ -53,7 +75,7 @@ export function tessellate(
       for (let t = 0; t < tris.length; t += 3) {
         const v = [tris[t], tris[t + 1], tris[t + 2]]
         const cut = [0, 1, 2].map((e) =>
-          count < budget && long(v[e], v[(e + 1) % 3])
+          selected.has(keyOf(v[e], v[(e + 1) % 3]))
             ? mid(v[e], v[(e + 1) % 3])
             : -1,
         )
@@ -62,7 +84,6 @@ export function tessellate(
           next.push(v[0], v[1], v[2])
           continue
         }
-        split = true
         if (n === 3) {
           const [ab, bc, ca] = cut
           next.push(v[0], ab, ca, ab, v[1], bc, ca, bc, v[2], ab, bc, ca)
@@ -81,7 +102,7 @@ export function tessellate(
       }
       return next
     })
-    if (!split || count >= budget) break
+    if (count >= budget) break
   }
   const out = {}
   for (const k of kinds) out[k] = new Float32Array(data[k])

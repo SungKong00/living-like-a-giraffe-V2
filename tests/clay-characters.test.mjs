@@ -653,3 +653,281 @@ test('같은 방의 캐릭터 둘에 서로 다른 비율과 배치를 저장한
   first.proportions.neck = 1.5
   assert.throws(() => validate(input, catalog))
 })
+
+test('클레이 의상 GLB가 제공하는 배색을 자료실과 발행본이 공유한다', async (t) => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'wardrobe-'))
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true }))
+  const library = characterLibrary(dir, { builtin: null })
+  const bytes = fs.readFileSync(
+    new URL(
+      '../assets-source/characters/riragi-clay/concept-suit/clay-wardrobe.glb',
+      import.meta.url,
+    ),
+  )
+  const { id } = await library.addModel(bytes, '클레이 기린')
+  const sheet = await library.sheet({ characters: [{ model: id }] })
+  const items = sheet.models[id].wearables
+  assert.deepEqual(
+    Object.fromEntries(
+      items.map((w) => [w.id, w.colorParts.map((p) => p.id).sort()]),
+    ),
+    {
+      'green-track-open': ['main', 'rib', 'stripe', 'tee', 'zip'],
+      'green-track-closed': ['main', 'rib', 'stripe', 'zip'],
+      'ivory-shirt': ['button', 'main', 'trim'],
+      'blue-overshirt': ['cuff', 'main', 'stripe', 'tee'],
+      'baseball-cap': ['brim', 'main', 'trim'],
+      'rolled-towel': ['main', 'trim'],
+      'crew-tee': ['main', 'rib', 'sleeves'],
+      'kimjang-apron': ['apron', 'gloves', 'shirt'],
+      'navy-suit': ['button', 'lapel', 'main', 'shirt', 'tie'],
+      slacks: ['belt', 'main'],
+      'green-track-pants': ['main', 'rib', 'stripe'],
+    },
+  )
+  const apron = items.find((w) => w.id === 'kimjang-apron')
+  assert.equal(apron.category, 'top')
+  assert.deepEqual(new Set(apron.areas), new Set(['torso', 'hands']))
+  assert.deepEqual(new Set(apron.coveredSkin), new Set(['피부 · 긴소매 안 겨드랑이', '피부 · 장갑 안 손목', '손발굽.L', '손발굽.R']))
+  const track = items.find((w) => w.id === 'green-track-pants')
+  assert.deepEqual(track.fits, ['leg_width', 'leg_length'])
+  assert.deepEqual(track.coveredSkin, ['피부 · 바지 안 골반과 다리'])
+  assert.deepEqual(items.find((w) => w.id === 'slacks').coveredSkin, track.coveredSkin)
+  assert.deepEqual(items.find((w) => w.id === 'ivory-shirt').coveredSkin, ['피부 · 긴소매 안 겨드랑이'])
+  const blue = items.find((w) => w.id === 'blue-overshirt')
+  for (const jacket of ['blue-overshirt', 'green-track-open', 'green-track-closed']) {
+    const w = items.find((item) => item.id === jacket)
+    assert.deepEqual(w.coveredSkin, ['피부 · 긴소매 안 겨드랑이'])
+    assert.deepEqual(w.areas, ['outer', 'torso'])
+  }
+  await assert.rejects(library.replaceModel(id, await riggedGiraffe(), { wardrobe: true }), /기존 옷/)
+  assert.equal(blue.colorParts.find((p) => p.id === 'tee').materials.length, 2)
+  const { NodeIO } = await import('@gltf-transform/core')
+  const { ALL_EXTENSIONS } = await import('@gltf-transform/extensions')
+  const io = new NodeIO().registerExtensions(ALL_EXTENSIONS)
+  const doc = await io.readBinary(bytes)
+  const mat = doc
+    .getRoot()
+    .listMaterials()
+    .find((m) => m.getExtras().colorPart === 'cuff')
+  mat.setRoughnessFactor(.61)
+  const updatedWardrobe = await library.replaceModel(id, await io.writeBinary(doc), { wardrobe: true })
+  const currentFile = updatedWardrobe.library.models[0].file
+  assert.notEqual(currentFile, sheet.models[id].file)
+  assert.equal(updatedWardrobe.motion, null)
+  assert.equal(updatedWardrobe.library.motions[0].id, sheet.models[id].file)
+  mat.setExtras({ colorPart: '잘못된 키', colorLabel: '소맷단' })
+  await assert.rejects(library.replaceModel(id, await io.writeBinary(doc)), {
+    status: 422,
+  })
+  assert.equal((await library.list()).models[0].file, currentFile)
+})
+
+test('클레이 기린의 꼬리는 맨몸 스킨에 연결되고 두 Kimodo 클립에서 움직인다', async () => {
+  const { NodeIO } = await import('@gltf-transform/core')
+  const url = new URL('../assets-source/characters/riragi-clay/concept-suit/clay-wardrobe.glb', import.meta.url)
+  const root = (await new NodeIO().readBinary(fs.readFileSync(url))).getRoot()
+  const node = (name) => root.listNodes().find((n) => n.getName() === name)
+  const base = node('ClayGiraffe.Tail.01')
+  const tip = node('ClayGiraffe.Tail.02')
+  assert.equal(base.getParentNode(), node('ClayGiraffe.Hips'))
+  assert.equal(tip.getParentNode(), base)
+  for (const name of ['꼬리 · 줄기', '꼬리 · 붓']) {
+    const part = node(name)
+    assert.ok(part.getMesh() && part.getSkin().listJoints().includes(tip))
+    assert.ok(!part.getExtras().wearable && !part.getExtras().hiddenByWear)
+  }
+  for (const name of ['Kimodo · 천천히 걷기', 'Kimodo · 원화 기린의 발굽 인사']) {
+    const clip = root.listAnimations().find((a) => a.getName() === name)
+    for (const joint of [base, tip]) {
+      const channel = clip.listChannels().find((c) =>
+        c.getTargetNode() === joint && c.getTargetPath() === 'rotation')
+      const samples = channel.getSampler().getOutput()
+      const maximum = samples.getMax([])
+      assert.ok(samples.getMin([]).some((v, i) => maximum[i] - v > .0001))
+    }
+  }
+})
+
+test('한 업로드로 모델·동작·별도 착용물을 구분하고 기존 동작 주소를 유지한다', async (t) => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'character-assets-'))
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true }))
+  const library = characterLibrary(dir, { builtin: null })
+  const { NodeIO } = await import('@gltf-transform/core')
+  const io = new NodeIO()
+  const bytes = await riggedGiraffe()
+  const first = await library.importFile(bytes, '기린')
+  assert.equal(first.kind, 'model')
+  const motion = await library.importFile(await giraffeMotion('인사'), '인사')
+  assert.equal(motion.kind, 'motion')
+  const garment = await io.readBinary(bytes)
+  for (const part of garment.getRoot().listNodes().filter((n) => n.getMesh()))
+    part.setExtras({ wearable: 'new-shirt', label: '새 셔츠', wearCategory: 'top' })
+  const piece = await io.writeBinary(garment)
+  const result = await library.importFile(piece, '셔츠', first.id)
+  assert.equal(result.kind, 'wearable')
+  assert.equal(result.id, first.id)
+  assert.deepEqual(result.library.motions, motion.library.motions)
+  const model = result.library.models[0]
+  assert.equal(model.wearables[0].category, 'top')
+  const combined = await io.read(library.file(model.file))
+  const original = combined.getRoot().listNodes().find((n) => n.getSkin() && !n.getExtras().wearable)
+  const shirt = combined.getRoot().listNodes().find((n) => n.getExtras().wearable)
+  assert.equal(shirt.getSkin(), original.getSkin())
+  await assert.rejects(library.importFile(piece, '중복'), /이미 등록/)
+  const reimported = await library.importFile(fs.readFileSync(library.file(model.file)), '같은 모델')
+  assert.deepEqual(reimported.library.motions, result.library.motions)
+  const incompatible = await io.readBinary(piece)
+  const joint = incompatible.getRoot().listSkins()[0].listJoints()[0]
+  joint.setTranslation([3, 0, 0])
+  for (const part of incompatible.getRoot().listNodes().filter((n) => n.getMesh()))
+    part.setExtras({ wearable: 'other-shirt' })
+  await assert.rejects(library.importFile(await io.writeBinary(incompatible), '다른 골격'), /기본 자세/)
+  assert.deepEqual(await library.list(), result.library)
+  const rigid = await io.readBinary(bytes)
+  for (const part of rigid.getRoot().listNodes().filter((n) => n.getMesh()))
+    part.setSkin(null).setExtras({ wearable: 'new-hat', attachTo: 'Head' })
+  const hat = await library.importFile(await io.writeBinary(rigid), '모자')
+  const dressed = await io.read(library.file(hat.library.models[0].file))
+  const cap = dressed.getRoot().listNodes().find((n) => n.getExtras().wearable === 'new-hat')
+  assert.equal(cap.getParentNode().getName(), 'Head')
+})
+
+test('클레이 안경과 헤드셋 단품의 실제 배색과 착용 위치를 보존한다', async () => {
+  const { NodeIO } = await import('@gltf-transform/core')
+  const { ALL_EXTENSIONS } = await import('@gltf-transform/extensions')
+  const { modelFacts } = await import('../shared/character-library.mjs')
+  const { dressWith, wearSlot } = await import('../shared/wear-slots.mjs')
+  const io = new NodeIO().registerExtensions(ALL_EXTENSIONS)
+  const doc = await io.read('assets-source/characters/riragi-clay/concept-suit/clay-accessories.glb')
+  const { wearables } = modelFacts(doc)
+  const parts = (id) => wearables.find(w => w.id === id).colorParts.map(p => p.id).sort()
+  assert.deepEqual(parts('plum-shades'), ['frame', 'lens'])
+  assert.deepEqual(parts('clear-glasses'), ['frame', 'lens'])
+  assert.deepEqual(parts('open-glasses'), ['frame'])
+  assert.deepEqual(parts('studio-headset'), ['band','pad','shell'])
+  assert.deepEqual(parts('neck-headset'), ['band','pad','shell'])
+  const neck = wearables.find(w => w.id === 'neck-headset')
+  assert.equal(neck.category, 'neck')
+  assert.deepEqual(neck.areas, wearSlot('scarf', {wearCategory:'neck'}).areas)
+  const all = [...wearables, {id:'baseball-cap', ...wearSlot('baseball-cap')}]
+  assert.deepEqual(dressWith(['baseball-cap'], 'plum-shades', all).removed, [])
+  assert.deepEqual(dressWith(['plum-shades','studio-headset'], 'neck-headset', all).wear, ['plum-shades','neck-headset'])
+  const tie = {id:'burgundy-tie', ...wearSlot('burgundy-tie')}
+  for (const areas of [['outer','torso','neck'], wearSlot('navy-suit').areas]) {
+    const suit = {id:'navy-suit', category:'outer', areas, excludes:[]}
+    const catalog = [...all, suit, tie]
+    assert.deepEqual(dressWith([suit.id], neck.id, catalog).removed, [])
+    assert.deepEqual(dressWith([neck.id], suit.id, catalog).removed, [])
+    assert.deepEqual(dressWith([suit.id, neck.id], tie.id, catalog).removed, [suit.id])
+  }
+  // Both optical surfaces must sit on one plane, including the outer corners.
+  const { vec3 } = await import('gl-matrix')
+  const lenses = doc.getRoot().listNodes().filter(n =>
+    n.getExtras().wearable === 'plum-shades' &&
+    n.getMesh()?.listPrimitives().some(p => p.getMaterial()?.getExtras().colorPart === 'lens'))
+  assert.equal(lenses.length, 2)
+  const surfaces = lenses.map(n => {
+    const positions = n.getMesh().listPrimitives()[0].getAttribute('POSITION')
+    return Array.from({ length: positions.getCount() }, (_, i) =>
+      vec3.transformMat4([], positions.getElement(i, []), n.getWorldMatrix()))
+  })
+  const ordered = [...surfaces[0]].sort((a, b) => a[1] - b[1])
+  const origin = ordered[0]
+  const normal = vec3.cross([], vec3.subtract([], ordered.at(-1), origin),
+    vec3.subtract([], surfaces[1][0], origin))
+  assert.ok(vec3.length(normal) > .001)
+  vec3.normalize(normal, normal)
+  for (const point of surfaces.flat())
+    assert.ok(Math.abs(vec3.dot(normal, vec3.subtract([], point, origin))) < .0001)
+  const clear = doc.getRoot().listMaterials().find(m => m.getExtras().colorPart === 'lens' && m.getBaseColorFactor()[3] < .5)
+  assert.equal(clear.getAlphaMode(), 'BLEND')
+})
+
+test('점토 분할 예산의 마지막 정점을 대각선을 공유하는 양쪽 면이 함께 쓴다', () => {
+  const surface = tessellate(
+    {
+      attributes: {
+        position: { data: [0, 0, 0, 1, 0, 0, 1, 1, 0, 0, 1, 0], stride: 3 },
+      },
+      indices: [0, 1, 2, 0, 2, 3],
+      groups: [
+        { start: 0, count: 3 },
+        { start: 3, count: 3 },
+      ],
+    },
+    { maxEdge: 0.1, budget: 5 },
+  )
+  assert.equal(surface.vertices, 5)
+  assert.deepEqual(
+    surface.groups.map((g) => g.count),
+    [6, 6],
+  )
+  for (const g of surface.groups)
+    assert.ok(surface.indices.slice(g.start, g.start + g.count).includes(4))
+})
+
+test('클레이 소품 10종은 모자·귀·목 자리를 분리하고 손목밴드를 아래팔에 고정한다', async () => {
+  const { NodeIO } = await import('@gltf-transform/core')
+  const { modelFacts } = await import('../shared/character-library.mjs')
+  const { dressWith, wearSlot } = await import('../shared/wear-slots.mjs')
+  const { characterFileKind } = await import('../shared/character-import.mjs')
+  const doc = await new NodeIO().read(
+    'assets-source/characters/riragi-clay/concept-suit/clay-character-accessory-kit.glb',
+  )
+  assert.equal(characterFileKind(doc), 'wearable')
+  const { wearables } = modelFacts(doc)
+  const byId = Object.fromEntries(wearables.map((w) => [w.id, w]))
+  assert.equal(wearables.length, 10)
+  const cap = byId['backward-baseball-cap']
+  assert.deepEqual(cap.colorParts.map((p) => p.id).sort(), ['band', 'brim', 'main'])
+  const hat = byId['vintage-beret']
+  assert.deepEqual(hat.areas, ['head'])
+  const hoop = byId['clay-hoop-earring']
+  assert.deepEqual(hoop.areas, ['ears'])
+  const chain = byId['chunky-gold-chain']
+  assert.equal(chain.category, 'neck')
+  const set = byId['sweatband-set']
+  assert.deepEqual(set.areas, ['head', 'hands'])
+  const suit = { id: 'navy-suit', ...wearSlot('navy-suit') }
+  const glasses = { id: 'plum-shades', ...wearSlot('plum-shades') }
+  const apron = { id: 'kimjang-apron', ...wearSlot('kimjang-apron', { wearAreas: 'torso,hands' }) }
+  const all = [...wearables, suit, glasses, apron]
+  const worn = [hat.id, hoop.id, chain.id, suit.id, glasses.id]
+  assert.deepEqual(dressWith(worn, cap.id, all).removed, [hat.id])
+  assert.deepEqual(dressWith([apron.id, cap.id], set.id, all).removed.sort(), [cap.id, apron.id])
+  // The cap and the sculpt share the Head transform; the wearable must
+  // not remove the face, horn or ear meshes to fake a fit.
+  for (const w of wearables.filter((w) => w.areas.includes('head'))) {
+    const meshes = doc.getRoot().listNodes().filter((n) => n.getExtras().wearable === w.id)
+    const rigidHead = meshes.filter((n) => n.getMesh().listPrimitives().some((prim) =>
+      prim.getAttribute('POSITION').getMin([])[1] > 3,
+    ))
+    assert.ok(rigidHead.length > 0, w.id)
+    for (const node of rigidHead) {
+      assert.ok(!node.getExtras().coversSkin, w.id)
+      for (const prim of node.getMesh().listPrimitives()) {
+        assert.equal(prim.getMaterial().getAlphaMode(), 'OPAQUE', w.id)
+        const joints = prim.getAttribute('JOINTS_0').getArray()
+        const weights = prim.getAttribute('WEIGHTS_0').getArray()
+        for (let i = 0; i < joints.length; i++) {
+          if (weights[i] > 0)
+            assert.equal(node.getSkin().listJoints()[joints[i]].getName(), 'ClayGiraffe.Head', w.id)
+        }
+      }
+    }
+  }
+  const cuffs = doc.getRoot().listNodes().filter((n) => n.getExtras().wearable === set.id)
+  const grips = []
+  for (const node of cuffs) {
+    const part = node.getMesh().listPrimitives()[0]
+    const range = part.getAttribute('POSITION')
+    if (range.getMax([])[1] > 2) continue
+    const joints = part.getAttribute('JOINTS_0').getArray()
+    const name = node.getSkin().listJoints()[joints[0]].getName()
+    assert.match(name, /^ClayGiraffe\.Forearm\.[LR]$/)
+    assert.ok(range.getMin([])[1] > 1.12 && range.getMax([])[1] < 1.27)
+    grips.push(name)
+  }
+  assert.deepEqual([...new Set(grips)].sort(), ['ClayGiraffe.Forearm.L', 'ClayGiraffe.Forearm.R'])
+})

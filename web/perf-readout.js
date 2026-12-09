@@ -55,7 +55,9 @@ export function perfReadout(host, world, sources = {}) {
       '삼각형 ' + frame.triangles.toLocaleString('ko-KR'),
     ]
     if (cast) rows.push('캐릭터 ' + cast.posed + '/' + cast.total)
+    if (cast?.level != null) rows.push('축소 단계 ' + cast.level)
     if (cast?.original != null) rows.push('원본 단계 ' + cast.original + '마리')
+    rows.push('3D 해상도 ' + Math.round(100 / engine.getHardwareScalingLevel()) + '%')
     node.textContent = rows.join('\n')
     Object.assign(node.dataset, {
       p95: time === null ? '' : time.toFixed(2),
@@ -64,9 +66,14 @@ export function perfReadout(host, world, sources = {}) {
       samples: count,
       draws: frame.draws,
       triangles: frame.triangles,
+      level: cast?.level ?? '',
+      original: cast?.original ?? '',
       posed: cast?.posed ?? '',
       characters: cast?.total ?? '',
-      original: cast?.original ?? '',
+      characterAssetsReady: cast?.assets?.ready ?? '',
+      characterAssetsPending: cast?.assets ? cast.assets.queued + cast.assets.loading : '',
+      sceneMeshes: scene.meshes.length,
+      sceneTextures: scene.textures.length,
     })
   }
   show()

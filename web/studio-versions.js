@@ -150,7 +150,7 @@ export function openVersions({ flush, current, library }) {
         clay = clayLayer()
         cast = characterLayer(world, {
           onLoad: () => {
-            if (dialog.isOpen && viewer === world) refreshLayers()
+            if (dialog.isOpen && viewer === world) refreshCharacterPreview()
           },
         })
       }
@@ -171,6 +171,10 @@ export function openVersions({ flush, current, library }) {
 
   function refreshLayers() {
     cast.update(shown)
+    refreshCharacterPreview()
+  }
+
+  function refreshCharacterPreview() {
     updateStudioClay(clay, viewer, cast, shown)
     viewer.wake()
   }

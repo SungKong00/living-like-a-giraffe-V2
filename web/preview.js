@@ -1,4 +1,4 @@
-import { characterSheet } from '../shared/character-sheet.mjs'
+import { characterSheet, displayLibrary } from '../shared/character-sheet.mjs'
 import { api, stage, zoomControls } from './ui.js'
 import { el, Button, Dialog, Badge } from './ds/index.js'
 import { openLayoutPreview, openVisitorScene } from './scene.js'
@@ -14,10 +14,7 @@ export function previewLayout(saved, layout) {
   )
 }
 
-export async function previewCandidate(candidate, choices) {
-  const state = await api('admin/candidate/' + candidate.model, 'POST', {
-    choices,
-  })
+export function previewCandidate(state) {
   return showPreview(state, {
     title: '제작본 검토',
     description:
@@ -108,7 +105,7 @@ async function showPreview(state, { title, description, open, approve }) {
     if (open === openLayoutPreview && state.layout.characters?.length) {
       const catalog = await api('admin/characters')
       state.characters = {
-        ...characterSheet(state.layout, catalog),
+        ...characterSheet(state.layout, displayLibrary(catalog)),
         base: '/api/admin/characters/files/',
       }
     }

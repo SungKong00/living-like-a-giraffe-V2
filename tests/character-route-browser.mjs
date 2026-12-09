@@ -51,12 +51,15 @@ export async function checkCharacterRoute(page, origin) {
   await saved()
   assert.deepEqual((await character()).route.points[1].stop, { wait: 1 })
   await page.getByRole('button', { name: '동작 추가', exact: true }).click()
-  await page
-    .getByRole('menu', { name: '동작 추가' })
-    .getByRole('group', { name: '두발 점토 기린' })
-    .getByRole('menuitem', { name: '두 발 걷기' })
-    .click()
-  await page.getByLabel('2번 지점 1번째 동작', { exact: true }).waitFor()
+  const motionMenu = page.getByRole('dialog', { name: '동작 고르기' })
+  await motionMenu.getByRole('searchbox', {name:'동작 검색'}).fill('두 발 걷기')
+  const previous = await character()
+  await motionMenu.getByRole('button', { name: /두 발 걷기/ }).click()
+  assert.deepEqual(await character(), previous, 'preview never changes the draft')
+  await motionMenu.getByRole('button', { name: '적용', exact: true }).click()
+  const stopMotion = page.getByLabel('2번 지점 1번째 동작', { exact: true })
+  await stopMotion.waitFor()
+  assert.ok(await stopMotion.locator('optgroup').count() > 0)
   const repeat = page.getByLabel('2번 지점 동작 반복 횟수')
   await repeat.fill('2')
   await repeat.press('Tab')
@@ -163,15 +166,28 @@ export async function checkCharacterRoute(page, origin) {
 // at a room it cannot be seen from.
 export async function checkPublishedRoute(browser, origin, errors) {
   const world = await (await fetch(origin + '/api/world')).json()
-  assert.equal(world.layout.characters[0].route.points.length, 3)
-  assert.deepEqual(world.characters.files, ['riragi-biped'])
+  const walker = world.layout.characters[0]
+  assert.equal(walker.route.points.length, 3)
+  const model = world.characters.models[walker.model ?? world.characters.fallback].file
+  const motion = walker.route.walk.split('/')[0]
+  const clip = world.characters.motionFiles?.[motion] ?? motion
+  const files = new Set([model, clip])
+  assert.deepEqual(new Set(world.characters.files), files)
   const page = await browser.newPage({ viewport: { width: 1100, height: 760 } })
   page.on('pageerror', (e) => errors.push(e.message))
-  const model = page.waitForResponse((r) =>
-    r.url().endsWith('/api/world/characters/riragi-biped.glb'),
+  const requests = []
+  page.on('request', (r) => {
+    if (r.url().includes('/api/world/characters/')) requests.push(r.url())
+  })
+  const ready = Promise.all(
+    [...files].map((file) =>
+      page.waitForResponse((r) =>
+        r.url().endsWith('/api/world/characters/' + file + '.glb'),
+      ),
+    ),
   )
   await page.goto(origin)
-  assert.equal((await model).status(), 200)
+  for (const response of await ready) assert.equal(response.status(), 200)
   const canvas = page.locator('canvas').first()
   const room = (name) =>
     page.getByRole('button', { name, exact: true }).first().click()
@@ -193,6 +209,7 @@ export async function checkPublishedRoute(browser, origin, errors) {
   await page.getByRole('button', { name: '전체 공간' }).click()
   await room('운동회')
   await until(true, '방으로 돌아와도 캐릭터가 다시 걷지 않습니다')
+  assert.equal(requests.length, files.size, '방 전환이 모델·동작 파일을 다시 요청했습니다')
   await page.close()
 }
 

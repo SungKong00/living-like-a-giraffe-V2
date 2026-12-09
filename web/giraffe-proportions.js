@@ -8,11 +8,27 @@ const limbChains = (pair) =>
   ['L', 'R'].map((side) =>
     ['Upper', 'Lower', 'Hoof'].map((joint) => pair + '.' + joint + '.' + side),
   )
-const neck = ['Neck.02', 'Neck.03', 'Head']
+// Both exported rigs use the same longitudinal bone axis and Y-up stance.
+function clayJoints(nodes) {
+  const aliases = { Pelvis: 'Hips', Head: 'Head' }
+  for (let i = 1; i <= 4; i++) aliases['Neck.0' + i] = 'Neck.' + i
+  for (const side of ['L', 'R']) {
+    for (const [key, bone] of Object.entries({
+      'Arm.Upper': 'Arm', 'Hind.Upper': 'Thigh', 'Hind.Lower': 'Shin', 'Hind.Hoof': 'Foot',
+    })) aliases[key + '.' + side] = bone + '.' + side
+  }
+  return new Map(Object.entries(aliases).flatMap(([key, name]) => {
+    const node = nodes.get('ClayGiraffe.' + name)
+    return node ? [[key, node]] : []
+  }))
+}
 export function giraffeProportions(scene, nodes) {
+  const clay = nodes.has('ClayGiraffe.Hips')
+  if (clay) nodes = clayJoints(nodes)
+  const neck = clay ? ['Neck.02', 'Neck.03', 'Neck.04', 'Head'] : ['Neck.02', 'Neck.03', 'Head']
   const biped = nodes.has('Arm.Upper.L') && nodes.has('Arm.Upper.R')
   const legs = biped ? limbChains('Hind') : ['Fore', 'Hind'].flatMap(limbChains)
-  const required = ['Pelvis', 'Neck.01', 'Tail.01', ...neck, ...legs.flat()]
+  const required = ['Pelvis', 'Neck.01', ...(clay ? [] : ['Tail.01']), ...neck, ...legs.flat()]
   if (!required.every((name) => nodes.has(name))) return null
   const pelvis = nodes.get('Pelvis')
   const restHipHeight = pelvis.position.y

@@ -3,7 +3,7 @@ import path from 'node:path'
 import { createHash } from 'node:crypto'
 import { NodeIO } from '@gltf-transform/core'
 import { ALL_EXTENSIONS } from '@gltf-transform/extensions'
-import { json, put, root } from './world-files.mjs'
+import { json, put, root, writeAtomic } from './world-files.mjs'
 
 import {
   BUILTIN,
@@ -31,6 +31,11 @@ async function parse(buffer) {
       'GLB 파일을 읽을 수 없습니다. Blender에서 glTF 바이너리(.glb)로 내보내세요.',
     )
   }
+}
+export const localCharacterByteLimit = 120 * 1024 * 1024
+function folderOriginal(name) {
+  return typeof name === 'string' && !name.startsWith('.') &&
+    !/[\\/\x00-\x1f]/.test(name) && /\.glb$/i.test(name) && !/^[0-9a-f]{16}\.glb$/i.test(name)
 }
 export function characterLibrary(
   dir = path.join(root, 'characters'),
@@ -87,8 +92,9 @@ export function characterLibrary(
 
   function store(buffer) {
     const id = createHash('sha256').update(buffer).digest('hex').slice(0, 16)
-    fs.mkdirSync(dir, { recursive: true })
-    if (!fs.existsSync(file(id))) fs.writeFileSync(file(id), buffer)
+    const target = file(id)
+    if (!fs.existsSync(target) || !fs.readFileSync(target).equals(buffer))
+      writeAtomic(target, buffer)
     return id
   }
   const publishedDir = path.join(dir, 'published')
@@ -100,12 +106,42 @@ export function characterLibrary(
     persist: (library) => put(index, library),
     store,
     parse,
+    encode: (doc) => io.writeBinary(doc),
+    load: (id) => fs.readFileSync(file(id)),
     layouts,
     bundledEntries,
+    hiddenModelIds: () => {
+      const file = path.join(dir, 'hidden-models.json')
+      return fs.existsSync(file) ? json(file) : []
+    },
     isBuiltin: (id) => bundledFiles.has(id),
   })
   return Object.freeze({
     ...catalog,
+    // Content-addressed filenames include old publications and generated LODs.
+    // A manually copied, named GLB is only offered for explicit registration.
+    folderFiles() {
+      if (!fs.existsSync(dir)) return []
+      return fs.readdirSync(dir, { withFileTypes: true })
+        .filter((e) => e.isFile() && folderOriginal(e.name)).map((e) => e.name).sort()
+    },
+    async importFolderFile(name, target) {
+      if (!folderOriginal(name))
+        throw reject('자료실 폴더에서 확인한 원본 GLB를 선택하세요.')
+      const original = path.join(dir, name)
+      const entry = await fs.promises.lstat(original)
+      if (!entry.isFile()) throw reject('일반 GLB 파일을 선택하세요.')
+      const handle = await fs.promises.open(original,
+        fs.constants.O_RDONLY | fs.constants.O_NOFOLLOW | fs.constants.O_NONBLOCK)
+      try {
+        const stat = await handle.stat()
+        if (!stat.isFile() || stat.dev !== entry.dev || stat.ino !== entry.ino || stat.size > localCharacterByteLimit)
+          throw reject('120 MiB 이하의 원본 GLB 파일을 선택하세요.')
+        return await catalog.importFile(await handle.readFile(), name.replace(/\.glb$/i, ''), target)
+      } finally {
+        await handle.close()
+      }
+    },
     /**
      * The characters' files of a published world, fixed the first time it
      * is asked for so library edits wait for the next publication.

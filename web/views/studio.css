@@ -415,6 +415,29 @@
     color: var(--color-text-secondary);
   }
 
+  .studio-motion-picker {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);
+    gap: var(--space-3);
+  }
+  .studio-motion-picker__list {
+    max-block-size: 48vh;
+    overflow: auto;
+  }
+  .studio-motion-picker__preview canvas {
+    width: 100%;
+    height: auto;
+  }
+
+  @media (max-width: 640px) {
+    .studio-motion-picker {
+      grid-template-columns: minmax(0, 1fr);
+    }
+    .studio-motion-picker__list {
+      max-block-size: 30vh;
+    }
+  }
+
   @media (max-width: 1180px) {
     .studio-body {
       grid-template-columns: 236px minmax(0, 1fr) 296px;

@@ -288,6 +288,9 @@ export function publishControl({ flush, revision, onError, helper = false }) {
       el(
         'footer',
         { class: 'publish-panel__foot' },
+        (key === 'live' || key === 'ready') && Button({
+          label: '캐릭터 확인 후 다시 준비', variant: 'link', onClick: () => run(actions.prepare),
+        }),
         !helper && directButton,
         status.previous
           ? Button({
@@ -305,5 +308,7 @@ export function publishControl({ flush, revision, onError, helper = false }) {
     )
   }
 
-  return { element: popover.element, refresh, close: () => popover.close() }
+  return { element: popover.element, refresh, close: () => popover.close(),
+    get helperAvailable() { return controls.available },
+  }
 }

@@ -36,6 +36,7 @@ export function attachCanvas(world, view, hooks) {
     )
   }
   const glow = new HighlightLayer('선택 강조', scene, {
+    camera,
     blurHorizontalSize: 0.6,
     blurVerticalSize: 0.6,
   })
@@ -391,6 +392,7 @@ export function attachCanvas(world, view, hooks) {
   const toolbar = hooks.toolbar
   view.host.append(toolbar)
   scene.onAfterRenderObservable.add(() => {
+    if (scene.activeCamera !== world.camera) return
     if (pending && !gesture) {
       const onPoint = hooks.routePointAt(pending) >= 0
       const hit = onPoint ? null : world.pick(pending.x, pending.y)

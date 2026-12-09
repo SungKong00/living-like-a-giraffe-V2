@@ -19,6 +19,8 @@ const LEVEL_BELOW = Object.freeze({ 1: 30, 2: 8 })
 // A level is kept this far past its boundary, so zooming across one does
 // not flicker between two levels.
 const LEVEL_HOLD = 0.1
+const LOAD_SURVEY_MS = 100
+const NEARBY_REACH = 2.5
 
 /**
  * The reduced level for `pixelsPerMetre`, given the level in use `now`:
@@ -43,14 +45,28 @@ export function levelFor(pixelsPerMetre, now = 0) {
  * A character's own height is the margin around the screen, so one that
  * walks in is already moving when its first limb shows. With `lods` the
  * characters are drawn at the reduced level their size on screen allows;
- * without, always as the original (the studio's editing scene).
+ * without, always as the original.
  */
-export function screenPolicy(world, { lods = false, budget = false } = {}) {
+export function screenPolicy(world, { lods = false, budget = false, stream = false } = {}) {
   return Object.freeze({
-    shows: (place, reach) => world.onScreen(place, reach),
+    shows: (place, reach, roomNode) => world.onScreen(place, reach, roomNode),
     idleCheck: 1000 / IDLE_CHECKS_PER_SECOND,
     detail: lods && budget ? detailAllocation() : null,
-    level: (now) => (lods ? levelFor(world.pixelsPerMetre(), now) : 0),
+    loadSurvey: stream ? LOAD_SURVEY_MS : null,
+    loadPriority({ place, height, room, walking, selected }) {
+      if (selected) return 'immediate'
+      if (!stream || world.onScreen(place, height, room)) return 'visible'
+      // A walker can enter view from elsewhere. Its complete route is needed
+      // to preserve stride and phase even if its starting point is off screen.
+      if (walking || world.onScreen(place, Math.max(NEARBY_REACH, height * 2), room))
+        return 'nearby'
+      return null
+    },
+    level(now) {
+      if (!lods) return 0
+      const natural = levelFor(world.pixelsPerMetre(), now)
+      return world.focusedRoom ? Math.max(1, natural) : natural
+    },
   })
 }
 

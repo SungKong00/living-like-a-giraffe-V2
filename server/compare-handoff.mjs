@@ -89,3 +89,32 @@ export function compareHandoff(
     ],
   }
 }
+
+// Both the review and the apply endpoint project the same merged layout.
+export function handoffCandidate(draft, result, spots) {
+  return {
+    id: result.revision,
+    model: result.model,
+    layout: {
+      ...draft.layout,
+      items: result.items,
+      lights: result.lights,
+      sourceLights: result.sourceLights,
+      ...(spots !== undefined && { spots }),
+    },
+  }
+}
+
+// Never use the previously shown candidate if any input revision has moved.
+export function requireApplicableHandoff(result, expected) {
+  if (
+    result.model !== expected.model ||
+    result.revision !== expected.revision ||
+    result.publication !== expected.publication ||
+    result.conflicts.length
+  )
+    throw Object.assign(
+      Error('최신 초안에서 가져오기 결과를 다시 확인하세요.'),
+      { status: 409 },
+    )
+}

@@ -1,3 +1,5 @@
+import { routeWalkChoice } from '../shared/motion-picker.mjs'
+import { characterPreparation } from './character-preparation.js'
 import {
   editSource,
   resolvedSources,
@@ -35,7 +37,7 @@ import { entities as entityQueries, WORLD } from './studio-entities.js'
 import { outline as outlinePanel } from './studio-outline.js'
 import { inspectors, scopePath } from './studio-inspectors.js'
 import { creatorPanel, creatorStage } from './studio-character-creator.js'
-import { selectionPreview } from './selection-preview.js'
+import { characterStage, selectionPreview } from './selection-preview.js'
 import { openEditorScene } from './scene.js'
 import { Autosave } from './autosave.js'
 import { attachCanvas } from './studio-canvas.js'
@@ -45,6 +47,7 @@ import * as ops from './edit-ops.js'
 import {
   characterLayer,
   characterWardrobeThumbnails,
+  screenPolicy,
   characterModel,
   characterMotion,
   motionList,
@@ -250,6 +253,9 @@ export async function studio() {
   function refreshScene({ moving = false } = {}) {
     if (!world) return
     cast?.update(shown)
+    refreshCharacterDependents(moving)
+  }
+  function refreshCharacterDependents(moving = false) {
     syncRoute()
     updateStudioClay(clay, world, cast, shown, moving)
     projection?.invalidate()
@@ -407,6 +413,18 @@ export async function studio() {
       ),
     ],
   })
+  const roomFocusButton = IconButton({
+    icon: 'fit',
+    label: '방 집중 모드',
+    aria: { description: '선택한 방만 그리고 다른 방의 캐릭터 동작은 쉬게 합니다.' },
+    pressed: false,
+    disabled: true,
+    onClick: () => {
+      if (!world) return
+      world.setRoomFocus(world.focusedRoom ? null : entities.roomOf(selection))
+      render()
+    },
+  })
   const viewTools = Toolbar({
     label: '보기 도구',
     className: 'studio-viewbar',
@@ -419,10 +437,15 @@ export async function studio() {
         onChange: (on) => (snapping = on),
       }),
       ToolbarDivider(),
+      roomFocusButton,
       IconButton({
-        icon: 'fit',
+        icon: 'world',
         label: '전체 보기',
-        onClick: () => world?.selectRoom(null),
+        onClick: () => {
+          world?.setRoomFocus(null)
+          world?.selectRoom(null)
+          render()
+        },
       }),
       IconButton({
         icon: 'minus',
@@ -513,7 +536,7 @@ export async function studio() {
     'aria-label': '캐릭터 만들기',
     hidden: true,
   })
-  let stageProjection
+  let stageProjection, auditionId = null
   const viewport = el('div', { class: 'studio-viewport' }, view.host, creator)
   app.replaceChildren(
     el(
@@ -812,18 +835,7 @@ export async function studio() {
   // moves the model, else the motion the character plays, else any clip.
   function walkClip(c) {
     const model = characterModel(characterLibrary, c)
-    const clips = characterLibrary.motions
-      .filter((m) => m.matched[model])
-      .flatMap((m) => m.clips.map((clip) => m.id + '/' + clip.name))
-    const own = motionList(characterMotion(shown, c).motion)
-    return (
-      clips.find((clip) =>
-        /걷|walk/i.test(clip.split('/').slice(1).join('/')),
-      ) ??
-      own.find((clip) => clips.includes(clip)) ??
-      clips[0] ??
-      null
-    )
+    return routeWalkChoice(characterLibrary, model, motionList(characterMotion(shown, c).motion))
   }
   const drafted = (r, hover) => ({
     ...r.base,
@@ -921,7 +933,7 @@ export async function studio() {
     change(() => {})
     notify('경로 ' + count + '개를 지금 월드에 맞춰 다시 계산했습니다.', true)
   }
-  function useLibrary(next) {
+  function applyLibrary(next) {
     characterLibrary = next
     cast?.setLibrary(next)
     replanRoutes()
@@ -930,42 +942,52 @@ export async function studio() {
     render()
     world?.wake()
   }
-  async function upload(path, file, done) {
+  const preparation = characterPreparation({
+    cloud, applyLibrary, refresh: () => { inspectorKey = ''; renderInspector() },
+  })
+  function useLibrary(next) {
+    applyLibrary(next)
+    preparation.registered(next)
+  }
+  async function upload(path, file, done, params = {}) {
     try {
       const next = await api(
-        path + '?name=' + encodeURIComponent(file.name),
+        path + '?' + new URLSearchParams({name: file.name, ...params}),
         'POST',
         file,
       )
       useLibrary(next.library ?? next)
-      notify(done)
+      notify(typeof done === 'function' ? done(next) : done)
       return next
     } catch (e) {
       fail(e.message)
     }
   }
-  // Uploads a model; `room` adds a character of it there afterwards.
-  async function uploadModel(file, { room } = {}) {
-    const next = await upload(
-      'admin/characters/models',
-      file,
-      file.name + ' 모델을 올렸습니다.',
-    )
-    if (next && room) addCharacter(next.id, room)
+  function garmentTarget() {
+    const c = selection?.type === 'character' && shown.characters.find((row) => row.id === selection.id)
+    return c ? characterModel(characterLibrary, c) : ui.libraryModel
+  }
+  async function importCharacterFile(file, { room, target = garmentTarget() } = {}) {
+    const folder = typeof file === 'string'
+    const name = folder ? file : file.name
+    const next = await upload('admin/characters/imports', folder ? { folderFile: name } : file, (result) => {
+      return result.kind === 'wearable' ? modelName(result.id) + '의 의상 목록에 추가했습니다.'
+        : name + (result.kind === 'motion' ? ' 동작을 추가했습니다.' : ' 모델을 추가했습니다.')
+    }, { name, ...(target && { target }) })
+    if (next?.kind === 'model' && room) addCharacter(next.id, room)
+    return next
   }
   // The add menu cannot hold a file input, so it opens a picker of its own.
-  function chooseModelFile(room) {
+  function chooseCharacterFile(onFile) {
     const input = el('input', {
       type: 'file',
       accept: '.glb,model/gltf-binary',
     })
     input.addEventListener('change', () => {
-      if (input.files[0]) uploadModel(input.files[0], { room })
+      if (input.files[0]) onFile(input.files[0])
     })
     input.click()
   }
-  const uploadMotion = (file) =>
-    upload('admin/characters/motions', file, file.name + ' 동작을 올렸습니다.')
   // Characters (and the world default) that would lose a library file.
   function fileUsers(kind, id) {
     const characters = shown.characters ?? []
@@ -994,11 +1016,12 @@ export async function studio() {
   }
   // A new file for a model: characters keep it, and motions embedded in the
   // old file move to the same clips in the new one.
-  async function replaceModel(id, file) {
+  async function replaceModel(id, file, wardrobe = false) {
     const next = await upload(
       'admin/characters/models/' + id + '/file',
       file,
       modelName(id) + ' 모델을 새 파일로 바꿨습니다.',
+      wardrobe ? { update: 'wardrobe' } : {},
     )
     const moved = next?.motion
     if (!moved) return
@@ -1225,6 +1248,42 @@ export async function studio() {
     get characterLibrary() {
       return characterLibrary
     },
+    // A picker audition owns the existing character stage temporarily. Only
+    // the Apply action reaches history; switching clips or closing cannot save.
+    motionAudition(id, host) {
+      const source = ops.find(history.value, 'characters', id)
+      if (!source || !stageProjection) return null
+      const parent = stagePreview.parentNode
+      const sibling = stagePreview.nextSibling
+      host.append(stagePreview)
+      auditionId = id
+      let closed = false
+      return {
+        room: source.room,
+        play(motion) {
+          if (closed) return
+          shown = history.value
+          const c = ops.find(shown, 'characters', id)
+          if (!c) return
+          c.motion = motion
+          c.speed = 1
+          delete c.route
+          refreshScene({moving:true})
+          stageProjection?.select(id)
+        },
+        close() {
+          if (closed) return
+          closed = true
+          stagePreview.remove()
+          if (parent?.isConnected)
+            parent.insertBefore(stagePreview, sibling?.parentNode === parent ? sibling : null)
+          auditionId = null
+          stageProjection?.select(ui.creating?.id ?? null)
+          stageKey = ''
+          apply()
+        },
+      }
+    },
     characterMotion: (c) => characterMotion(shown, c),
     characterModel: (c) => characterModel(characterLibrary, c),
     characterState: (c) => cast?.state(shown, c) ?? 'loading',
@@ -1254,8 +1313,8 @@ export async function studio() {
     },
     resetProportions: (id) =>
       change((d) => delete ops.find(d, 'characters', id).proportions),
-    setWearColor(id, wear, color, temporary = false) {
-      const edit = (d) => ops.setWearColor(d, id, wear, color)
+    setWearColor(id, wear, part, color, temporary = false) {
+      const edit = (d) => ops.setWearColor(d, id, wear, color, part)
       temporary ? preview(edit) : change(edit)
     },
     setWearFit(id, wear, key, value, temporary = false) {
@@ -1324,9 +1383,10 @@ export async function studio() {
       syncRoute()
       render()
     },
-    uploadModel,
-    chooseModelFile,
-    uploadMotion,
+    characterOptimization: preparation,
+    importFolderFile: (name) => importCharacterFile(name),
+    importCharacterFile,
+    chooseCharacterAsset: (room) => chooseCharacterFile((file) => importCharacterFile(file, { room })),
     removeModel: (id) => removeFile('models', id),
     replaceModel,
     updateModel,
@@ -1379,9 +1439,7 @@ export async function studio() {
     if (key === stageKey) return
     stageKey = key
     creator.hidden = !ui.creating
-    // The stage covers the scene's controls; the scene itself keeps
-    // drawing, since the stage preview renders its meshes (an inert host
-    // would pause it).
+    // Keep the shared render loop alive while stage controls own input.
     for (const child of view.host.children) child.inert = !!ui.creating
     if (!ui.creating) return creator.replaceChildren()
     const { steps, actions } = creatorStage(editor)
@@ -1446,6 +1504,14 @@ export async function studio() {
     cancelAnimationFrame(frame)
     // Wait a frame so a Tab keypress finishes moving focus before rebuilding.
     frame = requestAnimationFrame(() => {
+      const selectionRoom = entities.roomOf(selection)
+      if (world?.focusedRoom && world.focusedRoom !== selectionRoom)
+        world.setRoomFocus(selectionRoom)
+      roomFocusButton.disabled = !world || (!selectionRoom && !world.focusedRoom)
+      roomFocusButton.setAttribute('aria-pressed', String(!!world?.focusedRoom))
+      const selectedCharacter = selection?.type === 'character' ? selection.id : null
+      cast?.prioritizeSelection(selectedCharacter)
+      cast?.keepDetail(world?.focusedRoom ? selectedCharacter : null)
       renderOutline()
       renderStage()
       // The panel's small portrait rests while the stage shows the character.
@@ -1453,11 +1519,7 @@ export async function studio() {
         ui.creating ? null : entities.modelRoot(selection),
         selection,
       )
-      const making = ui.creating && { type: 'character', id: ui.creating.id }
-      stageProjection?.select(
-        making ? entities.modelRoot(making) : null,
-        making || null,
-      )
+      stageProjection?.select(auditionId ?? ui.creating?.id ?? null)
       syncRoute()
       renderInspector()
       undoButton.disabled = !history.canUndo
@@ -1553,7 +1615,7 @@ export async function studio() {
   await publish.refresh().catch((e) => fail(e.message))
   const timer = setInterval(() => {
     if (document.hidden) return
-    publish.refresh().catch(() => {})
+    publish.refresh().then((s) => preparation.observe(s.characterBuild, publish.helperAvailable)).catch(() => {})
     if (cloud) resumeUpload().catch(() => {})
   }, 3000)
   addEventListener('pagehide', () => clearInterval(timer), { once: true })
@@ -1733,8 +1795,9 @@ export async function studio() {
   // A model that finishes loading replaces its stand-ins.
   guide = routeGuide(world)
   cast = characterLayer(world, {
+    policy: screenPolicy(world, { lods: true }),
     onLoad() {
-      refreshScene()
+      refreshCharacterDependents()
       inspectorKey = ''
       render()
       world.wake()
@@ -1746,6 +1809,10 @@ export async function studio() {
     },
   })
   cast.setLibrary(characterLibrary)
+  if (new URLSearchParams(location.search).has('perf'))
+    (await import('./perf-readout.js')).perfReadout(view.host, world, {
+      characters: cast.stats,
+    })
   terrain = routeTerrain(world, { model: saved.model, height: cast.height })
   replanRoutes()
   refreshScene()
@@ -1754,11 +1821,8 @@ export async function studio() {
     portrait,
     () => selection?.type === 'character' && cast.playing(selection.id),
   )
-  stageProjection = selectionPreview(
-    world,
-    stagePreview,
-    () => !!ui.creating && cast.playing(ui.creating.id),
-  )
+  stageProjection = characterStage(world, stagePreview, cast)
   canvas = attachCanvas(world, view, hooks)
+  preparation.registered(characterLibrary)
   render()
 }

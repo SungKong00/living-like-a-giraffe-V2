@@ -1,4 +1,5 @@
 import { accessoryGroups } from '../shared/wear-groups.mjs'
+import { wearColor, wearColorParts } from '../shared/wear-colors.mjs'
 import { giraffeDimensions } from '../shared/giraffe-proportions.mjs'
 import { wearFits } from '../shared/wear-fits.mjs'
 import { dressWith, slotted, wearCategories } from '../shared/wear-slots.mjs'
@@ -10,6 +11,7 @@ import {
   ChipList,
   ChoiceList,
   EmptyState,
+  FileButton,
   PanelHeader,
   PanelSection,
   PropertyRow,
@@ -299,15 +301,22 @@ function bodySections(c, editor) {
 // What a pick takes off is decided by dressWith (wear-slots.mjs) alone.
 function wearTab(c, editor, model) {
   const all = wardrobe(model)
+  const upload = model && !model.builtin && FileButton({
+    label: '이 모델에 파일 추가',
+    accept: '.glb,model/gltf-binary',
+    key: 'creator-character-file',
+    onFile: (file) => editor.importCharacterFile(file, { target: model.id }),
+  })
   if (!all.length)
     return [
       EmptyState({
         icon: 'character',
         title: '이 종에는 입힐 옷이 없습니다',
         description:
-          'Blender에서 옷 노드 이름을 Wear.으로 시작해 내보낸 모델을 자료실에 올리면 여기에 옷이 보입니다.',
+          '옷이나 액세서리의 GLB를 등록하면 여기서 골라 입힐 수 있습니다.',
       }),
-    ]
+      upload,
+    ].filter(Boolean)
   const worn = c.wear ?? []
   const wearing = all.filter((w) => worn.includes(w.id))
   const present = wearCategories.filter((cat) =>
@@ -371,6 +380,7 @@ function wearTab(c, editor, model) {
     PanelSection({
       title: '옷 고르기',
       children: [
+        ...(upload ? [upload] : []),
         Segmented({
           label: '옷 카테고리',
           key: 'wear-category',
@@ -427,38 +437,37 @@ function garmentDetail(w) {
 
 // Colour parts and size of one worn garment, under the garment list.
 function garment(c, editor, w) {
-  const color = c.colors?.[w.id]
   const fit = c.fit?.[w.id] ?? {}
-  const rows = [
-    PropertyRow({
-      label: '색',
+  const rows = wearColorParts(w).map((part) => {
+    const color = wearColor(c.colors?.[w.id], part.id)
+    const subject = w.label + ' ' + part.label
+    const set = (value, temporary = false) =>
+      editor.setWearColor(
+        c.id,
+        w.id,
+        part.id,
+        value === 'original' ? null : value,
+        temporary,
+      )
+    return PropertyRow({
+      label: part.label,
       stack: true,
-      override: !!color && {
-        from: MODEL,
-        subject: w.label + ' 색',
-        onReset: () => editor.setWearColor(c.id, w.id, null),
-      },
-      children: w.paint
-        ? [
-            SwatchPicker({
-              label: w.label + ' 색',
-              key: 'wear-color-' + w.id,
-              value: color ?? 'original',
-              colors: ['original', ...clothColors],
-              allowCustom: true,
-              customFallback: w.paint.color,
-              onPreview: (v) => editor.setWearColor(c.id, w.id, v, true),
-              onChange: (v) =>
-                editor.setWearColor(c.id, w.id, v === 'original' ? null : v),
-            }),
-          ]
-        : [
-            muted(
-              '이 옷의 색 재질 정보가 없습니다. 자료실에서 모델의 새 버전을 올리면 생깁니다.',
-            ),
-          ],
-    }),
-  ]
+      override: !!color && { from: MODEL, subject, onReset: () => set(null) },
+      children: [
+        SwatchPicker({
+          label: subject,
+          key: 'wear-color-' + JSON.stringify([w.id, part.id]),
+          value: color ?? 'original',
+          colors: ['original', ...clothColors],
+          allowCustom: true,
+          customFallback: part.color,
+          onPreview: (v) => set(v, true),
+          onChange: (v) => set(v),
+        }),
+      ],
+    })
+  })
+  if (!rows.length) rows.push(muted('이 옷의 색 재질 정보가 없습니다.'))
   if (w.fits?.length)
     for (const key of w.fits) {
       const { label, min, max } = wearFits[key]

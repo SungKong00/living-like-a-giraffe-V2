@@ -43,13 +43,16 @@ function densify(mesh, maxEdge) {
     count: sm.indexCount,
     material: sm.materialIndex,
   }))
+  // Spend extra vertices on the longest edges. The original mesh already
+  // carries its detail; a small flat wall still gets enough samples to bend.
+  const extra = Math.min(3072, Math.max(512, Math.ceil(before * 0.16)))
   const result = tessellate(
     {
       attributes,
       indices,
       groups: groups.length ? groups : [{ start: 0, count: indices.length }],
     },
-    { maxEdge, budget: Math.max(before * 4, 60000) },
+    { maxEdge, budget: before + extra },
   )
   if (result.vertices === before) return
   const normals = result.attributes.normal

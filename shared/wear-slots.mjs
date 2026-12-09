@@ -6,7 +6,7 @@
 // Outerwear is made in one piece with what shows under it (an overshirt with
 // its tee, a suit top with its shirt), so by default it covers the torso too
 // and putting it on takes the top off. A suit top whose tie is part of it
-// covers the neck as well.
+// occupies the tie position under the collar.
 //
 // The model says so with custom properties on the wearable's node
 // (`wearCategory`, `wearAreas`, `wearExcludes`, comma separated); wearables
@@ -16,6 +16,7 @@ export const wearCategories = Object.freeze([
   { id: 'top', label: '상의', areas: ['torso'] },
   { id: 'bottom', label: '하의', areas: ['legs'] },
   { id: 'outer', label: '외투', areas: ['outer', 'torso'] },
+  { id: 'neck', label: '목', areas: ['neck'] },
   // Accessories cover only themselves unless they name an area.
   { id: 'accessory', label: '액세서리', areas: null },
 ])
@@ -29,11 +30,11 @@ const known = Object.freeze({
   'navy-blazer': { category: 'outer', areas: ['outer'] },
   'blue-overshirt': { category: 'outer' },
   // The suit top holds its tie as well.
-  'navy-suit': { category: 'outer', areas: ['outer', 'torso', 'neck'] },
+  'navy-suit': { category: 'outer', areas: ['outer', 'torso', 'tie'] },
   'navy-slacks': { category: 'bottom' },
   slacks: { category: 'bottom' },
   'green-track-pants': { category: 'bottom' },
-  'burgundy-tie': { category: 'accessory', areas: ['neck'] },
+  'burgundy-tie': { category: 'accessory', areas: ['tie'] },
   'plum-shades': { category: 'accessory', areas: ['eyes'] },
   'baseball-cap': { category: 'accessory', areas: ['head'] },
   'rolled-towel': { category: 'accessory', areas: ['head'] },
@@ -69,8 +70,23 @@ export function wearSlot(id, extras = {}) {
 }
 
 /** A wearable from the library with its slot filled in, for older entries. */
-export const slotted = (w) =>
-  w.category && w.areas ? w : { ...w, ...wearSlot(w.id) }
+export function slotted(w) {
+  if (!w.category || !w.areas) return { ...w, ...wearSlot(w.id) }
+  // Catalogs created before the tie got its own position retain the old list.
+  const legacy =
+    w.id === 'navy-suit'
+      ? ['outer', 'torso', 'neck']
+      : w.id === 'burgundy-tie'
+        ? ['neck']
+        : null
+  if (
+    legacy &&
+    w.areas.length === legacy.length &&
+    legacy.every((a) => w.areas.includes(a))
+  )
+    return { ...w, areas: known[w.id].areas }
+  return w
+}
 
 const clash = (a, b) =>
   a.id !== b.id &&

@@ -75,6 +75,25 @@ export const turnBetween = (a, b) => {
 
 // Corners of passed points are rounded this much at 100% size.
 const CORNER = 0.6
+const WALK_RAMP = 0.24 // seconds, only beside a stationary segment
+const smooth = (x) => x * x * (3 - 2 * x)
+
+// Distance expressed in seconds at cruise speed. Integrating the ease
+// gives one clock for position and the footsteps, without frame history.
+function travelClock(segment, time) {
+  if (segment.kind === 'turn')
+    return segment.duration * segment.pace * smooth(time / segment.duration)
+  const { rampIn = 0, rampOut = 0, duration } = segment
+  // Integral of smoothstep from 0 to u: u³ - u⁴/2.
+  const rampDistance = (t, d) => {
+    const u = t / d
+    return t * u * u * (1 - u / 2)
+  }
+  if (time < rampIn) return rampDistance(time, rampIn)
+  if (time > duration - rampOut)
+    return duration - (rampIn + rampOut) / 2 - rampDistance(duration - time, rampOut)
+  return time - rampIn / 2
+}
 
 /** A short, stable fingerprint of `text` (FNV-1a, hex). */
 export function fingerprint(text) {
@@ -219,15 +238,8 @@ export function routeTimeline(
   }
 
   const segments = []
-  let time = 0
-  let walked = 0
   const push = (segment) => {
-    if (!(segment.duration > 1e-6)) return
-    segment.start = time
-    segment.walked = walked
-    time += segment.duration
-    if (segment.pace) walked += segment.duration * segment.pace
-    segments.push(segment)
+    if (segment.duration > 1e-6) segments.push(segment)
   }
   const turn = (s, from, to) => {
     const by = turnBetween(from, to)
@@ -241,7 +253,7 @@ export function routeTimeline(
       leg: s.leg,
       from,
       by,
-      duration: Math.abs(by) / turnRate,
+      duration: (1.5 * Math.abs(by)) / turnRate, // smoothstep peaks at 1.5
     })
   }
   for (let i = 0; i < m; i++) {
@@ -317,6 +329,26 @@ export function routeTimeline(
       duration: length / speed,
     })
   }
+  // Preserve the approved path; change only the timing at real stops.
+  const travels = (s) => s.kind === 'line' || s.kind === 'arc'
+  let time = 0
+  let walked = 0
+  for (const [i, s] of segments.entries()) {
+    if (travels(s)) {
+      const cruise = s.duration
+      const ramp = Math.min(cruise, WALK_RAMP)
+      const before = segments[(i - 1 + segments.length) % segments.length]
+      const after = segments[(i + 1) % segments.length]
+      s.rampIn = travels(before) ? 0 : ramp
+      s.rampOut = travels(after) ? 0 : ramp
+      s.cruise = cruise
+      s.duration += (s.rampIn + s.rampOut) / 2
+    }
+    s.start = time
+    s.walked = walked
+    time += s.duration
+    if (s.pace) walked += travelClock(s, s.duration)
+  }
   // A clip that follows another one fades in from that one's last pose.
   segments.forEach((segment, i) => {
     const before = segments[(i - 1 + segments.length) % segments.length]
@@ -337,11 +369,10 @@ export function routeTimeline(
   }
 }
 
-const smooth = (x) => x * x * (3 - 2 * x)
 // The clock a segment's clip reads `into` the segment, on lap `lap`.
 const clipTime = (timeline, segment, into, lap) =>
   segment.pace
-    ? (lap * timeline.walk + segment.walked + into * segment.pace) *
+    ? (lap * timeline.walk + segment.walked + travelClock(segment, into)) *
       timeline.rate
     : into
 // A motion plays once and holds its end; walking and standing go round.
@@ -381,12 +412,13 @@ export function routeAt(timeline, t) {
   }
   const s = segments[lo]
   const into = Math.min(Math.max(at - s.start, 0), s.duration)
-  const f = into / s.duration
+  const travelled = s.cruise ? travelClock(s, into) : 0
+  const f = s.cruise ? travelled / s.cruise : into / s.duration
   let x, z, yaw
   const y = Array.isArray(s.y) ? s.y[0] + (s.y[1] - s.y[0]) * f : s.y
   if (s.kind === 'line') {
-    x = s.from[0] + s.dir[0] * s.speed * into
-    z = s.from[1] + s.dir[1] * s.speed * into
+    x = s.from[0] + s.dir[0] * s.speed * travelled
+    z = s.from[1] + s.dir[1] * s.speed * travelled
     yaw = s.yaw
   } else if (s.kind === 'arc') {
     yaw = s.from + s.by * f
@@ -397,7 +429,7 @@ export function routeAt(timeline, t) {
     z = s.origin[1] + side * (Math.sin(a) - Math.sin(a0))
   } else {
     ;[x, z] = s.at
-    yaw = s.kind === 'turn' ? s.from + s.by * f : s.yaw
+    yaw = s.kind === 'turn' ? s.from + s.by * smooth(f) : s.yaw
   }
   const layers = [layer(timeline, s, into, lap, 1)]
   if (s.fade && into < s.fade) {

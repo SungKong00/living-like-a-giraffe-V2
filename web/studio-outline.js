@@ -143,11 +143,16 @@ export function addMenu(editor) {
               icon: 'character',
               onSelect: () => editor.addCharacter(m.id, room),
             })),
+          ],
+        },
+        {
+          heading: '캐릭터 파일 추가',
+          items: [
             {
-              label: '새 모델 올리기…',
-              hint: '리깅된 GLB',
+              label: '캐릭터 파일 올리기…',
+              hint: '모델 · 옷 · 액세서리 · 동작 GLB',
               icon: 'upload',
-              onSelect: () => editor.chooseModelFile(room),
+              onSelect: () => editor.chooseCharacterAsset(room),
             },
           ],
         },

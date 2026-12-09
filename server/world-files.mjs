@@ -7,10 +7,17 @@ export function json(file) {
   return JSON.parse(fs.readFileSync(file, 'utf8'))
 }
 export function put(file, value) {
+  writeAtomic(file, JSON.stringify(value))
+}
+export function writeAtomic(file, data) {
   fs.mkdirSync(path.dirname(file), { recursive: true })
   const tmp = file + '.' + randomUUID()
-  fs.writeFileSync(tmp, JSON.stringify(value))
-  fs.renameSync(tmp, file)
+  try {
+    fs.writeFileSync(tmp, data)
+    fs.renameSync(tmp, file)
+  } finally {
+    fs.rmSync(tmp, { force: true })
+  }
 }
 export const modelDir = (model) => path.join(root, 'models', model)
 export const versionFile = (revision) =>

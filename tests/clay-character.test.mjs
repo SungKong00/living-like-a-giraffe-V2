@@ -585,3 +585,54 @@ test('편안히 서기는 같은 기린 골격에서 8초 동안 양발을 고�
   assert.ok(Math.max(...travel) > 0.02 && Math.max(...travel) < 0.13)
   assert.ok(travel.at(-1) < 0.0001)
 })
+
+test('배추를 누르고 거두는 동안 양쪽 팔꿈치가 몸 앞에서 같은 방향으로 굽는다', async () => {
+  const root = (
+    await new NodeIO().read('assets-source/characters/riragi-clay/motions/riragi-place-motions.glb')
+  ).getRoot()
+  const clip = root.listAnimations().find((a) => a.getName() === '배추 버무리기')
+  const nodes = new Map(root.listNodes().map((n) => [n.getName(), n]))
+  for (const t of clip.listSamplers()[0].getInput().getArray()) {
+    for (const [joint, path, value] of walkSample(clip, t)) {
+      if (path === 'rotation') joint.setRotation(value)
+      else if (path === 'translation') joint.setTranslation(value)
+    }
+    for (const side of ['L', 'R']) {
+      const shoulder = nodes.get('ClayGiraffe.Arm.' + side).getWorldTranslation()
+      const elbow = nodes.get('ClayGiraffe.Forearm.' + side)
+      const upper = vec3.subtract([], elbow.getWorldTranslation(), shoulder)
+      // Local +Y points down the forearm. In the character's side view
+      // (+Z forward, +Y up), a reversed elbow changes the sign of this turn.
+      const fore = elbow.getWorldMatrix().slice(4, 7)
+      assert.ok(vec3.cross([], upper, fore)[0] < 0, side + ' 팔꿈치, ' + t + '초')
+    }
+  }
+})
+
+test('클레이 옷장 기린은 각 체형을 독립적으로 조절하고 지지발 높이를 유지한다', async () => {
+  const { NullEngine } = await import('@babylonjs/core/Engines/nullEngine.js')
+  const { Scene } = await import('@babylonjs/core/scene.js')
+  const { giraffeProportions } = await import('../web/giraffe-proportions.js')
+  const { ALL_EXTENSIONS } = await import('@gltf-transform/extensions')
+  const io = new NodeIO().registerExtensions(ALL_EXTENSIONS)
+  const root = (await io.read('assets-source/characters/riragi-clay/concept-suit/clay-wardrobe.glb')).getRoot()
+  const engine = new NullEngine()
+  const scene = new Scene(engine)
+  try {
+    const nodes = await poseNodes(root, scene)
+    const shape = giraffeProportions(scene, nodes)
+    assert.deepEqual(shape.dimensions.sort(), ['body','head','legs','neck'])
+    const at = (joint) => nodes.get('ClayGiraffe.' + joint).computeWorldMatrix(true).getTranslation()
+    const length = () => at('Head').subtract(at('Neck.1')).length()
+    const floor = at('Foot.L').y
+    const neck = length()
+    shape.set({ neck: 1.3, head: 1.2, body: 1.1, legs: 1.25 })
+    assert.ok(Math.abs(length() / neck - 1.3) < .001)
+    assert.ok(Math.abs(at('Foot.L').y - floor) < .001)
+    shape.set({})
+    assert.ok(Math.abs(length() - neck) < .001)
+  } finally {
+    scene.dispose()
+    engine.dispose()
+  }
+})

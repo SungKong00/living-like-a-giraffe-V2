@@ -1,3 +1,5 @@
+import { studioRoomFocus } from './studio-room-focus.js'
+import { sceneResolution } from './scene-resolution.js'
 import { clayMotion } from './clay-motion.js'
 import { resolvedSources } from '../shared/source-lights.mjs'
 import { MeshoptCompression } from '@babylonjs/core/Meshes/Compression/meshoptCompression'
@@ -143,6 +145,14 @@ async function openScene(
     const bounds = roomBounds.get(id)
     return bounds ? bounds.min.add(bounds.max).scale(0.5) : null
   }
+  const roomFocus = editing ? studioRoomFocus(rooms) : null
+  const showsRoomNode = (node) => !roomFocus || roomFocus.shows(node)
+  if (roomFocus) {
+    const all = scene.getActiveMeshCandidates.bind(scene)
+    scene.getActiveMeshCandidates = () => roomFocus.candidates(all())
+    scene.onNewMeshAddedObservable.add(roomFocus.invalidate)
+    scene.onMeshRemovedObservable.add(roomFocus.invalidate)
+  }
   // Frame the imported rooms before the studio floor expands the scene bounds.
   const bounds = scene.getWorldExtends()
   center.copyFrom(bounds.min.add(bounds.max).scale(0.5))
@@ -225,6 +235,14 @@ async function openScene(
   const activeLight = () =>
     (layout.lights ?? []).find((l) => l.id === selectedLight) ||
     sourceRows.find((l) => l.id === selectedLight)
+  let characterRoomsChanged = false
+  if (illumination)
+    scene.onBeforeRenderObservable.add(() => {
+      if (!characterRoomsChanged) return
+      characterRoomsChanged = false
+      illumination.refreshMembership()
+      updateIllumination(layout)
+    })
   let selectedLight
   const pickOwners = new Map()
   const styledExtra = new WeakSet()
@@ -233,7 +251,10 @@ async function openScene(
   const styled = new Map(),
     materials = new WeakMap(),
     instances = new Map(originals)
+  let roomAppearance = 0
   function applyItems(next) {
+    roomAppearance++
+    illumination.invalidateShadows()
     for (const [id, n] of instances)
       if (!next.items.some((i) => i.id === id)) {
         n.dispose()
@@ -273,6 +294,7 @@ async function openScene(
         mesh.receiveShadows = true
       }
     }
+    roomFocus?.invalidate()
     updateIllumination(next)
   }
   // Anchors are independent of baked triangles and survive material batching.
@@ -323,6 +345,7 @@ async function openScene(
     // spot, a character or the world hides them all.
     if (editing && activeLight()) {
       for (const lamp of [...(layout.lights ?? []), ...sourceRows]) {
+        if (roomFocus && !roomFocus.allows(lamp.room)) continue
         const id = lamp.id,
           label = '조명 · ' + lamp.label
         const selected = id === selectedLight
@@ -369,6 +392,8 @@ async function openScene(
       }
     else
       for (const s of layout.spots) {
+        const anchorRoom = layout.items.find((i) => i.id === s.anchor)?.room ?? s.anchor
+        if (roomFocus && !roomFocus.allows(anchorRoom)) continue
         if (
           !editing &&
           s.anchor !== focus &&
@@ -594,7 +619,11 @@ async function openScene(
     view.host.addEventListener(event, wake, { passive: true })
   const redraw = new ResizeObserver(wake)
   redraw.observe(view.host)
-  engine.onContextRestoredObservable.add(wake)
+  engine.onContextRestoredObservable.add(() => {
+    roomAppearance++
+    illumination?.invalidateShadows()
+    wake()
+  })
   scene.executeWhenReady(() => {
     ready = true
     wake()
@@ -620,36 +649,44 @@ async function openScene(
     motionFrames = 0
   if (refraction) {
     refraction.getCustomRenderList = (pass, list, length) => {
-      if (!unrefracted.size) return null
+      if (!unrefracted.size && !roomFocus?.room) return null
       if (!refracted || refractedFrom !== length) {
-        refracted = list.slice(0, length).filter((m) => !unrefracted.has(m))
+        refracted = list.slice(0, length).filter((m) => !unrefracted.has(m) && showsRoomNode(m))
         refractedFrom = length
       }
       return refracted
     }
-    if (!draft) {
-      refraction.refreshRate = refraction.constructor.REFRESHRATE_RENDER_ONCE
-      let drawn = ''
-      scene.onBeforeRenderObservable.add(() => {
-        const shot = [
-          ...camera.target.asArray(),
-          camera.orthoTop,
-          camera.orthoRight,
-          engine.getRenderWidth(),
-          engine.getRenderHeight(),
-          scene.meshes.length,
-          motionFrames,
-        ].join()
-        if (ready && shot === drawn) return
-        drawn = shot
-        refraction.resetRefreshCounter()
-      })
-    }
+    refraction.refreshRate = refraction.constructor.REFRESHRATE_RENDER_ONCE
+    let drawn = ''
+    scene.onBeforeRenderObservable.add(() => {
+      const shot = [
+        ...camera.target.asArray(),
+        camera.alpha,
+        camera.beta,
+        camera.radius,
+        roomAppearance,
+        camera.orthoTop,
+        camera.orthoRight,
+        engine.getRenderWidth(),
+        engine.getRenderHeight(),
+        scene.meshes.length,
+        motionFrames,
+      ].join()
+      if (ready && shot === drawn) return
+      refracted = null
+      drawn = shot
+      refraction.resetRefreshCounter()
+    })
   }
+  const resolution = sceneResolution(scale => engine.setHardwareScalingLevel(scale))
+  let stageRenderer = null
   engine.runRenderLoop(() => {
-    if (view.host.inert) return
+    if (view.host.inert || document.hidden) return resolution.pause()
     const motionFrame = motion.advance(performance.now())
-    if (motionFrame) motionFrames++
+    if (motionFrame) {
+      motionFrames++
+      illumination?.invalidateShadows()
+    }
     if (
       ready &&
       !motionFrame &&
@@ -658,7 +695,9 @@ async function openScene(
       !camera.inertialAlphaOffset &&
       !camera.inertialBetaOffset
     )
-      return
+      return resolution.pause()
+    if (stageRenderer) return stageRenderer()
+    if (ready) resolution.frame(performance.now())
     scene.render()
     const width = view.canvas.clientWidth,
       height = view.canvas.clientHeight
@@ -732,6 +771,14 @@ async function openScene(
     // Other things in the scene (characters) register their nodes here as
     // node → selection so a click on them selects or opens them.
     owners: pickOwners,
+    includeCharacterMesh:
+      illumination && ((mesh) => illumination.includeCharacter(mesh)),
+    characterRoomChanged:
+      illumination &&
+      (() => {
+        characterRoomsChanged = true
+        roomFocus?.invalidate()
+      }),
     includeClayGiraffe: motion.includeGiraffe,
     // Clay motion over a whole mesh; marked vertices still keep their shape.
     includeClay: (mesh) => motion.include(mesh),
@@ -760,9 +807,9 @@ async function openScene(
         }
       }
     },
-    /** How many CSS pixels a metre of the world covers on screen. */
+    /** Detail follows the pixels actually rendered, including adaptive resolution. */
     pixelsPerMetre: () =>
-      view.canvas.clientHeight / Math.max(1e-6, 2 * camera.orthoTop),
+      engine.getRenderHeight(true) / Math.max(1e-6, 2 * camera.orthoTop),
     /**
      * Keeps `mesh` out of what glass refracts: for things that move every
      * frame (characters), which would redraw that texture all the time.
@@ -781,7 +828,8 @@ async function openScene(
      * it, is on screen. Both cameras are orthographic, so the screen is a
      * rectangle in view space.
      */
-    onScreen(point, margin = 0) {
+    onScreen(point, margin = 0, roomNode) {
+      if (!showsRoomNode(roomNode)) return false
       const at = Vector3.TransformCoordinates(point, camera.getViewMatrix())
       return (
         Math.abs(at.x) <= camera.orthoRight + margin &&
@@ -836,6 +884,35 @@ async function openScene(
   return {
     ...viewer,
     ...cameraView,
+    showEditorStage(draw) {
+      stageRenderer = draw
+      resolution.focus(true)
+      wake()
+      return () => {
+        if (stageRenderer === draw) {
+          stageRenderer = null
+          resolution.focus(false)
+          wake()
+        }
+      }
+    },
+    get focusedRoom() {
+      return roomFocus?.room ?? null
+    },
+    setRoomFocus(id) {
+      if (!roomFocus?.set(id)) return false
+      roomAppearance++
+      refracted = null
+      illumination?.focusRoom(id != null ? showsRoomNode : null)
+      if (id != null) {
+        selectRoom(id)
+        look(roomCenter(id), 2.2)
+      } else {
+        markers()
+        wake()
+      }
+      return true
+    },
     camera,
     roomBounds,
     roomCenter,
@@ -901,7 +978,7 @@ async function openScene(
       const mesh = scene.pick(
         x,
         y,
-        (mesh) => mesh.isPickable && mesh.isEnabled() && mesh.isVisible,
+        (mesh) => showsRoomNode(mesh) && mesh.isPickable && mesh.isEnabled() && mesh.isVisible,
       )?.pickedMesh
       const owners = new Map([...instances].map(([id, n]) => [n, id]))
       for (let n = mesh; n; n = n.parent) {
@@ -917,6 +994,7 @@ async function openScene(
         x,
         y,
         (mesh) =>
+          showsRoomNode(mesh) &&
           mesh.isPickable &&
           mesh.isEnabled() &&
           mesh.isVisible &&
@@ -955,6 +1033,7 @@ async function openScene(
         ? [prefer, ...ids.filter((id) => id !== prefer)]
         : ids
       for (const id of order) {
+        if (roomFocus && !roomFocus.allows(id)) continue
         const room = rooms.get(id)
         const matrix = room.computeWorldMatrix(true)
         const p = at(matrix.getTranslation().y)
@@ -999,12 +1078,15 @@ async function openScene(
       }
     },
     itemMoved(changedRoom) {
+      roomAppearance++
+      illumination.invalidateShadows()
       wake()
       if (changedRoom) {
         updateIllumination(layout)
       }
     },
     updateLights(next) {
+      roomAppearance++
       layout = next
       updateIllumination(next)
       guide(activeLight())

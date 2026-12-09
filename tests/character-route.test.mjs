@@ -165,7 +165,7 @@ test('멈추기 지점은 도착·방향·동작·대기·출발 순서를 지�
     'line',
   ])
   const [, , face, wave, again, , , wait] = t.segments
-  near(face.duration, 0.5) // 90° at 180°/s
+  near(face.duration, 0.75) // 90° with eased endpoints and a 180°/s peak
   near(wave.duration, 2)
   near(again.duration, 2)
   near(wait.duration, 3)
@@ -216,7 +216,7 @@ test('왕복은 양 끝에서 제자리로 돌아서고 안쪽 지점을 다시 
   assert.deepEqual([there.x, there.z], [6, 0])
 })
 
-test('걷기 시계는 바퀴가 바뀌어도 이어지고 돌 때는 절반 빠르기로 흐른다', () => {
+test('걷기 시계는 바퀴가 바뀌어도 이어지고 돌 때는 평균 절반 빠르기로 흐른다', () => {
   const t = timeline(square())
   const end = routeAt(t, t.duration - 1e-4).layers.at(-1).time
   const next = routeAt(t, t.duration + 1e-4).layers.at(-1).time
@@ -228,8 +228,8 @@ test('걷기 시계는 바퀴가 바뀌어도 이어지고 돌 때는 절반 빠
     walk: WALK,
     speed: 1,
   })
-  near(back.duration, 2 + 2 + 1 + 1)
-  near(back.walk, 2 + 2 + 0.5 + 0.5)
+  near(back.duration, 2 * (2 + 0.24 + 1.5))
+  near(back.walk, 2 * (2 + 0.75))
   // A route whose points all coincide has nowhere to go.
   const still = timeline({
     points: [{ at: [1, 1] }, { at: [1, 1] }],
@@ -237,6 +237,36 @@ test('걷기 시계는 바퀴가 바뀌어도 이어지고 돌 때는 절반 빠
   })
   assert.equal(still.duration, 0)
   assert.deepEqual(routeAt(still, 5).layers, [])
+})
+
+test('짧은 길과 긴 길에서 정지·회전 경계가 이어지고 발걸음이 이동 거리를 따른다', () => {
+  for (const length of [0.08, 20]) {
+    const t = timeline({
+      points: [{ at: [0, 0] }, { at: [0, length] }],
+      mode: 'pingpong',
+      walk: WALK,
+      speed: 1,
+    })
+    const [firstTurn, walk, turn] = t.segments
+    const dt = 0.0001
+    const at = (seconds) => routeAt(t, seconds)
+    const rate = (f, before, after) => (f(at(after)) - f(at(before))) / (after - before)
+    near(at(walk.start).z, 0)
+    near(at(turn.start).z, length)
+    near(rate((p) => p.z, walk.start, walk.start + dt), 0, 0.001)
+    near(rate((p) => p.z, turn.start - dt, turn.start), 0, 0.001)
+    near(rate((p) => p.yaw, firstTurn.start, firstTurn.start + dt), 0, 0.1)
+    const turnMiddle = turn.start + turn.duration / 2
+    near(rate((p) => p.yaw, turnMiddle - dt, turnMiddle + dt), 180, 0.1)
+    near(rate((p) => p.yaw, turn.start + turn.duration - dt, turn.start + turn.duration), 0, 0.1)
+    const phaseAt = (time) => at(time).layers.at(-1).time
+    for (const f of [0.1, 0.3, 0.5, 0.9]) {
+      const time = walk.start + walk.duration * f
+      near(phaseAt(time) - phaseAt(walk.start), at(time).z)
+    }
+    near(phaseAt(turn.start - dt), phaseAt(turn.start + dt), 1e-5)
+    near(phaseAt(t.duration - dt), phaseAt(t.duration + dt), 1e-5)
+  }
 })
 
 test('걸음 길이는 땅에 닿은 발이 뒤로 밀리는 빠르기로 잰다', () => {

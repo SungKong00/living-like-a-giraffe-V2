@@ -46,7 +46,11 @@ const emitters = {
 
 // A room-local mount orients every emitter along its own -Z, as in Blender.
 // Rebuild membership only when geometry or room ownership changes.
-export function roomLights(scene, rooms) {
+export function roomLights(
+  scene,
+  rooms,
+  receivesLight = (mesh) => mesh.isEnabled(),
+) {
   const fixtures = new Map()
   return (rows, membershipChanged, sourceIds) => {
     const ids = new Set(rows.map(({ id }) => id))
@@ -83,7 +87,7 @@ export function roomLights(scene, rooms) {
         f.bound = true
         const scopes = global ? [...rooms.values()] : [room]
         f.lamp.includedOnlyMeshes = scopes.flatMap((node) =>
-          node.getChildMeshes().filter((m) => m.isEnabled()),
+          node?.getChildMeshes().filter(receivesLight) ?? [],
         )
       }
       f.mount.position.copyFromFloats(...light.position)

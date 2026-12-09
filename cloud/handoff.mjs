@@ -1,6 +1,10 @@
 import { asset, commit, reject, saveDraft } from './state.mjs'
-import { compareHandoff } from '../server/compare-handoff.mjs'
-import { validate } from '../server/layout.mjs'
+import {
+  compareHandoff,
+  handoffCandidate,
+} from '../server/compare-handoff.mjs'
+import { prepareHandoff, requireHandoffInspection } from '../server/prepare-handoff.mjs'
+import { characterListing } from './characters.mjs'
 import { editorView } from '../server/world-views.mjs'
 import { validateResult } from './glb.mjs'
 
@@ -122,34 +126,20 @@ export async function uploadedScene(db, current, req, route, io) {
         values.choices,
       )
   if (match?.[1] === 'compare' && req.method === 'GET') return json(result)
-  const layout = {
-    ...draft.layout,
-    items: result.items,
-    lights: result.lights,
-    sourceLights: result.sourceLights,
-  }
-  if (match?.[1] === 'candidate')
-    return json(
-      editorView({ id: draft.id, model: incoming.id, layout }, fileModel),
-    )
-  if (route !== 'admin/import' || req.method !== 'POST')
+  const preview = match?.[1] === 'candidate'
+  if (preview && !values.inspect)
+    return json(editorView(handoffCandidate(draft, result, values.spots), fileModel))
+  if (!preview && (route !== 'admin/import' || req.method !== 'POST'))
     reject(404, '요청을 찾을 수 없습니다.')
-  if (
-    values.model !== incoming.id ||
-    values.revision !== draft.id ||
-    values.publication !== published.id ||
-    result.conflicts.length
-  )
-    reject(409, '초안이 바뀌었습니다. 최신 초안에서 다시 확인하세요.')
-  if (values.spots) layout.spots = values.spots
-  const next = await saveDraft(
-    db,
-    current,
-    values.revision,
-    incoming.id,
-    validate(layout, fileModel),
-    'import',
-  )
+  const prepared = await prepareHandoff(draft, result, values, {
+    catalog: (id) => id === incoming.id ? fileModel : catalog(db, id),
+    editor: async (id) => Buffer.from(await (await asset(db, 'editor/' + id)).arrayBuffer()),
+    library: (layout) => characterListing(db, layout),
+  })
+  const { candidate, inspection, impact } = prepared
+  if (preview) return json({ ...editorView(candidate, fileModel), inspection, impact })
+  requireHandoffInspection(prepared, values.inspection)
+  const next = await saveDraft(db, current, candidate.id, candidate.model, candidate.layout, 'import')
   return json({ ...editorView(next, fileModel), publishing: 'helper' })
 }
 

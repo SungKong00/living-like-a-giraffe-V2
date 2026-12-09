@@ -94,6 +94,8 @@ try {
     assert.equal(await tree('월드').getAttribute('aria-current'), 'true')
   }
   await expectWorld()
+  await page.getByRole('button', { name: '최적화 확인 및 실행' }).click()
+  await page.getByText('최적화 확인 완료', { exact: true }).waitFor()
   await page.getByRole('button', { name: /리라지 점토 기린/ }).waitFor()
   const draftId = async () =>
     (await (await page.request.get(origin + '/api/admin/draft')).json()).id

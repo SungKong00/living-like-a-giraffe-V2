@@ -1,3 +1,5 @@
+import { openMotionPicker } from './studio-motion-picker.js'
+import { motionChoices, isWalkLoop } from '../shared/motion-picker.mjs'
 import { lightLimit } from '../shared/studio-lights.mjs'
 import {
   el,
@@ -1014,41 +1016,8 @@ function claySection(editor) {
 // ---- 캐릭터 ----
 const STILL = '__still'
 const clipName = (value) => value.split('/').slice(1).join('/')
-// Motion files that move `model` (any model when omitted). Files uploaded
-// under the same name are numbered so their clips can be told apart.
-function motionFiles(editor, model) {
-  const seen = new Map()
-  return editor.characterLibrary.motions
-    .map((m) => {
-      const n = (seen.get(m.name) ?? 0) + 1
-      seen.set(m.name, n)
-      return { ...m, label: n > 1 ? m.name + ' (' + n + ')' : m.name }
-    })
-    .filter((m) => !model || m.matched[model])
-}
-// Clips that move `model`, grouped by file. A closed select shows no group,
-// so a clip name found in several files also carries its file's name. A
-// value no longer in the library stays listed so the field never shows the
-// wrong clip.
 function motionOptions(editor, current, model) {
-  const files = motionFiles(editor, model)
-  const count = new Map()
-  for (const m of files)
-    for (const clip of m.clips)
-      count.set(clip.name, (count.get(clip.name) ?? 0) + 1)
-  const options = files.flatMap((m) =>
-    m.clips.map((clip) => ({
-      value: m.id + '/' + clip.name,
-      label: clip.name + (count.get(clip.name) > 1 ? ' · ' + m.label : ''),
-      group: m.label,
-    })),
-  )
-  if (current && !options.some((o) => o.value === current))
-    options.unshift({
-      value: current,
-      label: '맞지 않는 동작 · ' + clipName(current),
-    })
-  return options
+  return motionChoices(editor.characterLibrary, { model, current })
 }
 const clipsOf = (motion) => (motion == null ? [] : [motion].flat())
 // One clip is stored as a string, several as a list, none as null (still).
@@ -1066,15 +1035,6 @@ const MOTION_LIMIT = 8
  */
 function motionRows(editor, o) {
   const list = clipsOf(o.motion)
-  const choices = motionOptions(editor, null, o.model)
-  const sections = () => {
-    const groups = new Map()
-    for (const x of choices) {
-      if (!groups.has(x.group)) groups.set(x.group, [])
-      groups.get(x.group).push({ label: clipName(x.value), value: x.value })
-    }
-    return [...groups].map(([heading, items]) => ({ heading, items }))
-  }
   const random = list.length > 1 && o.order === 'random'
   return [
     list.length > 1 &&
@@ -1126,7 +1086,7 @@ function motionRows(editor, o) {
           add: {
             label: '동작 추가',
             empty: '이 모델에 맞는 동작이 없습니다.',
-            sections,
+            choose: (onSelect) => openMotionPicker(editor, { model:o.model, actor:o.actor, onSelect }),
           },
         }),
       ],
@@ -1215,16 +1175,17 @@ function characterLibrarySection(editor) {
       }),
       ...(open ? librarySettings(editor, open) : []),
       PropertyRow({
-        label: '새 모델',
+        label: '파일 추가',
         children: [
           FileButton({
-            label: '모델 올리기',
+            label: '캐릭터 파일 올리기',
             accept: '.glb,model/gltf-binary',
             key: 'character-model',
-            onFile: (file) => editor.uploadModel(file),
+            onFile: (file) => editor.importCharacterFile(file, { target: open?.id }),
           }),
         ],
       }),
+      editor.characterOptimization.panel(editor.characterLibrary.optimization, editor.importFolderFile),
       PropertyRow({
         label: '동작 파일',
         stack: true,
@@ -1258,16 +1219,10 @@ function characterLibrarySection(editor) {
               }
             }),
           }),
-          FileButton({
-            label: '동작 파일 올리기',
-            accept: '.glb,model/gltf-binary',
-            key: 'character-motion',
-            onFile: (file) => editor.uploadMotion(file),
-          }),
         ],
       }),
       muted(
-        'Blender에서 아마추어와 스킨이 있는 모델, 같은 아마추어의 동작(액션)을 GLB로 내보내 올립니다. 동작은 뼈 이름이 맞는 모델에서만 고를 수 있습니다. 쓰는 중인 모델과 동작은 지울 수 없습니다. 관람 화면은 공개할 때의 파일을 계속 씁니다.',
+        'GLB 하나를 올리면 모델·착용물·동작을 자동으로 구분합니다. 옷과 액세서리는 선택한 모델의 옷장에 추가됩니다. 모델이 여러 개면 먼저 대상 모델을 선택하세요.',
       ),
     ].filter(Boolean),
   })
@@ -1279,7 +1234,7 @@ const meters = (v) => (Math.round(v * 100) / 100).toString() + 'm'
 // character walking a route, until the operator sets it.
 // How many reduced levels a model carries, for its settings.
 function lodSummary(m) {
-  const levels = new Set((m.lods ?? []).map((lod) => lod.level))
+  const levels = new Set((m.display?.lods ?? m.lods ?? []).map((lod) => lod.level))
   return levels.size
     ? '축소 단계 ' + levels.size + '개(화면에 작게 보일 때 가벼운 메시로 그림)'
     : '축소 단계 없음(항상 원본으로 그림)'
@@ -1523,6 +1478,7 @@ function routePointRows(c, editor, modelId, p, i) {
     }),
     ...motionRows(editor, {
       prefix: n + '번 지점',
+      actor: c.id,
       key,
       model: modelId,
       motion: stop.motion ?? null,
@@ -1629,7 +1585,9 @@ function routeSection(c, editor, modelId) {
   const playing = editor.view.routePlay
   const speed = route.speed ?? info?.speed ?? routeDefaults.speed
   const slides = info?.ready && (info.pace < 0.5 || info.pace > 2)
-  const walks = motionOptions(editor, route.walk, modelId)
+  const walks = motionOptions(editor, route.walk, modelId).map(x => ({
+    ...x, group: isWalkLoop(x.name ?? '') ? '걷기·조깅' : '다른 동작',
+  })).sort((a,b) => Number(b.group === '걷기·조깅')-Number(a.group === '걷기·조깅'))
   return PanelSection({
     title: '경로',
     meta:
@@ -1824,6 +1782,7 @@ export function characterMotionSection(c, editor) {
         children: [
           ...motionRows(editor, {
             prefix: '캐릭터',
+            actor: c.id,
             key: 'character',
             model: modelId,
             motion: effective.motion,

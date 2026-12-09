@@ -87,6 +87,8 @@ export function studioIllumination(scene, rooms, meshes, originals) {
   sun.shadowMinZ = -150
   sun.shadowMaxZ = 150
   const shadow = new ShadowGenerator(1024, sun)
+  const shadowMap = shadow.getShadowMap()
+  shadowMap.refreshRate = shadowMap.constructor.REFRESHRATE_RENDER_ONCE
   shadow.usePercentageCloserFiltering = true
   shadow.darkness = 0.55
   shadow.bias = 0.00015
@@ -104,7 +106,9 @@ export function studioIllumination(scene, rooms, meshes, originals) {
     liveSurfaces = new Set()
   let fixtureSlots = 0
   function style(material) {
+    if (liveSurfaces.has(material)) return
     liveSurfaces.add(material)
+    material.onDisposeObservable.addOnce(() => liveSurfaces.delete(material))
     material.maxSimultaneousLights = 8 + fixtureSlots
     applyDisplay(material)
   }
@@ -171,9 +175,26 @@ export function studioIllumination(scene, rooms, meshes, originals) {
       [...panels].sort((a, b) => score(b) - score(a)).slice(0, 4),
     )
   }
-  const syncFixtures = roomLights(scene, rooms)
+  const characterMeshes = new WeakSet()
+  // A light must keep affecting the garment when a different level is enabled.
+  const receivesLight = (mesh) => characterMeshes.has(mesh) || mesh.isEnabled()
+  const syncFixtures = roomLights(scene, rooms, receivesLight)
   let membership
   return {
+    includeCharacter(mesh) {
+      characterMeshes.add(mesh)
+      mesh.layerMask = live
+    },
+    refreshMembership() {
+      membership = null
+    },
+    invalidateShadows: () => shadowMap.resetRefreshCounter(),
+    focusRoom(shows) {
+      shadowMap.getCustomRenderList = shows
+        ? (_pass, list, length) => list?.slice(0, length).filter(shows) ?? []
+        : null
+      shadowMap.resetRefreshCounter()
+    },
     style(material) {
       if (material.albedoColor && !material.unlit) style(material)
     },
@@ -208,15 +229,15 @@ export function studioIllumination(scene, rooms, meshes, originals) {
       membership = new Map(
         [...instances.values()].map((node) => [node, node.parent]),
       )
-      const active = shadow.getShadowMap()
-      active.renderList = [...instances.values()].flatMap((node) =>
+      shadowMap.resetRefreshCounter()
+      shadowMap.renderList = [...instances.values()].flatMap((node) =>
         node.getChildMeshes(),
       )
       const assigned = new Map(panels.map((p) => [p, []]))
       for (const [id, room] of rooms) {
         const geometry = room
           .getChildMeshes()
-          .filter((mesh) => mesh.layerMask === live && mesh.isEnabled())
+          .filter((mesh) => mesh.layerMask === live && receivesLight(mesh))
         for (const panel of roomPanels.get(id))
           assigned.get(panel).push(...geometry)
       }

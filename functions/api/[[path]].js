@@ -1,3 +1,16 @@
+import { lightingInput } from '../../shared/lighting-input.mjs'
+import { castKey } from '../../shared/character-delivery.mjs'
+import {
+  characterByteLimit,
+  editorListing,
+  requestEditorBuild,
+  planEditorBuild,
+  recipesFor,
+  remaining,
+  finishCast,
+  castAvailable,
+  characterTransfer,
+} from '../../cloud/character-delivery.mjs'
 import { characterListing, editCharacters } from '../../cloud/characters.mjs'
 import { characterSheet } from '../../shared/character-sheet.mjs'
 import {
@@ -48,6 +61,10 @@ const setting = (db, name) =>
 const catalog = async (db, model) =>
   JSON.parse(await setting(db, 'catalog/' + model))
 const active = (job) => job?.token && job.deadline > Date.now()
+function characterBuildStatus(task) {
+  if (!task) return null
+  return { id: task.id, status: active(task) || !task.token ? task.status : '실패', error: task.error }
+}
 const limit = 16 * 1024 * 1024
 async function body(req, maximum) {
   if (Number(req.headers.get('Content-Length')) > maximum)
@@ -96,20 +113,20 @@ async function helper(db, req, route, current) {
   const [, id, action] = route.split('/')
   const incoming = availableImport(state)
   const inspecting = incoming?.id === id
-  const field = inspecting ? 'incoming' : 'job'
+  const preparing = state.characterBuild?.id === id
+  const field = inspecting ? 'incoming' : preparing ? 'characterBuild' : 'job'
   const j = state[field]
   if (
     !active(j) ||
     id !== j.id ||
-    (!inspecting && j.revision !== state.draft.id) ||
+    (!inspecting && !preparing && j.revision !== state.draft.id) ||
     !equal(req.headers.get('Authorization'), 'Bearer ' + j.token)
   )
     reject(403, '작업 시간이 끝났거나 장면이 바뀌었습니다.')
-  const model = await catalog(db, state.draft.model)
-  if (action === 'source' && req.method === 'GET')
+  if (!preparing && action === 'source' && req.method === 'GET')
     return asset(db, 'source/' + (inspecting ? id : state.draft.model))
   if (
-    ['start', 'blend', 'result'].includes(action) &&
+    ['start', 'blend', 'result', 'reuse', 'characters'].includes(action) &&
     req.headers.get('X-Publisher-Version') !== publisherVersion
   )
     reject(409, '스튜디오에서 최신 발행 도우미를 다시 내려받으세요.')
@@ -125,11 +142,16 @@ async function helper(db, req, route, current) {
       [field]: {
         ...j,
         attempt,
-        status: inspecting ? '파일 확인 중' : '베이크',
+        status: inspecting ? '파일 확인 중' : preparing ? '최적화' : '베이크',
       },
     })
+    const characters = inspecting ? undefined : await remaining(db, recipesFor(j,state.draft.layout))
+    if (preparing) return json({attempt,kind:j.kind,characters})
+    const model = await catalog(db,state.draft.model)
     return json({
       attempt,
+      characters,
+      reuseLighting: !!j.reuseAsset,
       kind: j.kind,
       publication: state.published.id,
       snapshot: inspecting ? undefined : state.draft,
@@ -138,6 +160,28 @@ async function helper(db, req, route, current) {
   }
   if (!equal(req.headers.get('X-Publisher-Attempt'), j.attempt))
     reject(409, '다른 도우미가 이 작업을 이어받았습니다.')
+  if (!inspecting && action === 'characters') {
+    if (!j.attempt) reject(409, '먼저 작업을 시작하세요.')
+    const result = await characterTransfer(
+      db,
+      current,
+      req,
+      route.split('/').slice(2),
+      recipesFor(j, state.draft.layout),
+      body,
+    )
+    return result instanceof Response ? result : json(result)
+  }
+  if (preparing && action === 'result' && req.method === 'PUT') {
+    if (!j.attempt || (await remaining(db, j.recipes)).length)
+      reject(409, '캐릭터 변환을 먼저 완료하세요.')
+    await commit(db, version, {
+      ...state,
+      characterBuild: await planEditorBuild(db, null, await characterListing(db, state.draft.layout), secret)
+        ?? { id, status: '완료' },
+    })
+    return json({ ok: true })
+  }
   if (action === 'fail' && req.method === 'POST') {
     const { error } = await input(req)
     await commit(db, version, {
@@ -152,6 +196,7 @@ async function helper(db, req, route, current) {
     })
     return json({ ok: true })
   }
+  if (preparing) reject(404, '캐릭터 작업을 찾을 수 없습니다.')
   if (inspecting && action === 'result' && req.method === 'PUT')
     return inspectResult(db, current, req, { body, json, limit })
   if (inspecting) reject(404, '작업을 찾을 수 없습니다.')
@@ -167,15 +212,33 @@ async function helper(db, req, route, current) {
     )
     return json({ ok: true })
   }
+  if (action === 'reuse' && req.method === 'POST' && j.status === '베이크') {
+    if (!j.blend || !j.reuseAsset)
+      reject(409, '재사용할 조명과 이 개정의 Blender 파일을 확인하세요.')
+    const fixed = await finishCast(db, j.cast, state.draft.layout)
+    await commit(
+      db,
+      version,
+      complete({ ...state, job: { ...j, cast: fixed } }, j.reuseAsset),
+    )
+    return json({ ok: true })
+  }
   if (action === 'result' && req.method === 'PUT' && j.status === '베이크') {
     const bytes = await body(req, limit)
     if (!j.blend) reject(409, '이 개정의 Blender 파일을 먼저 제출하세요.')
+    const model = await catalog(db, state.draft.model)
     validateResult(bytes, model.rooms, state.draft.layout.items)
     const hash = digest(bytes)
-    await commit(db, version, complete(state, hash), {
-      name: 'baked/' + hash,
-      bytes,
-    })
+    const fixed = await finishCast(db, j.cast, state.draft.layout)
+    await commit(
+      db,
+      version,
+      complete({ ...state, job: { ...j, cast: fixed } }, hash),
+      {
+        name: 'baked/' + hash,
+        bytes,
+      },
+    )
     return json({ ok: true })
   }
   reject(404, '작업을 찾을 수 없습니다.')
@@ -286,7 +349,7 @@ async function handle({ request: req, env, params, waitUntil, next }) {
       return json({
         ...editorView(snap, source),
         asset: '/api/admin/versions/' + id + '/model',
-        characterLibrary: await characterListing(db, snap.layout),
+        characterLibrary: await editorListing(db,await characterListing(db, snap.layout)),
       })
     if (method === 'POST' && action === 'restore') {
       const { revision } = await input(req)
@@ -321,11 +384,35 @@ async function handle({ request: req, env, params, waitUntil, next }) {
       catalog,
     })
   if (method === 'GET' && route === 'admin/characters')
-    return json(await characterListing(db, draft.layout))
-  if (route.startsWith('admin/characters/') && method !== 'GET')
     return json(
-      await editCharacters(db, current, req, route, { body, input, limit }),
+      await editorListing(db, await characterListing(db, draft.layout)),
     )
+  if (route === 'admin/characters/prepare' && method === 'POST')
+    return json(
+      await requestEditorBuild(
+        db,
+        current,
+        await characterListing(db, draft.layout),
+        url.origin,
+        secret,
+      ),
+    )
+  if (route === 'admin/characters/prepare' && method === 'GET') {
+    return json(characterBuildStatus(state.characterBuild) ?? {})
+  }
+  if (route.startsWith('admin/characters/') && method !== 'GET') {
+    const result = await editCharacters(db, current, req, route, {
+      body,
+      input,
+      limit: characterByteLimit,
+      secret,
+    })
+    return json(
+      result.library
+        ? { ...result, library: await editorListing(db, result.library) }
+        : await editorListing(db, result),
+    )
+  }
   // The bundled clay sample is also available on older, single-model D1 seeds.
   if (
     method === 'GET' &&
@@ -369,6 +456,7 @@ async function handle({ request: req, env, params, waitUntil, next }) {
     return json({
       published: published.id,
       previous: !!state.previous,
+      characterBuild: characterBuildStatus(state.characterBuild),
       job: job ? view : null,
       helper: active(job)
         ? url.origin + '/api/helper/' + job.id + '#' + token
@@ -379,18 +467,38 @@ async function handle({ request: req, env, params, waitUntil, next }) {
     const { revision } = await input(req)
     if (revision !== draft.id) reject(409, '저장된 최신 초안을 확인하세요.')
     const kind = route.endsWith('reviews') ? 'review' : 'publish'
+    const cast = characterSheet(
+      draft.layout,
+      await characterListing(db, draft.layout),
+    )
+    const signature = castKey(cast)
+    const bakeKey = digest(
+      JSON.stringify([
+        publisherVersion,
+        draft.model,
+        ...lightingInput(draft.layout),
+      ]),
+    )
+    const reusable = [state.published, state.previous, job].find(
+      (s) => s?.asset && s.bakeKey === bakeKey,
+    )
     if (active(job) || job?.status === '검토 가능') {
       if (job.kind !== kind) reject(409, '준비 중인 결과를 먼저 확인하세요.')
-      return json({ job: job.id }, 202)
+      if (
+        job.revision === revision &&
+        (job.castKey ?? castKey(job.cast)) === signature &&
+        (active(job) || await castAvailable(db, job.cast))
+      )
+        return json({ job: job.id }, 202)
     }
     const next = {
       id: crypto.randomUUID(),
       revision,
       kind,
-      cast: characterSheet(
-        draft.layout,
-        await characterListing(db, draft.layout),
-      ),
+      cast,
+      castKey: signature,
+      bakeKey,
+      ...(reusable && { reuseAsset: reusable.asset }),
       status: '대기',
       token: secret(),
       deadline: Date.now() + 2 * 3600000,
@@ -408,6 +516,11 @@ async function handle({ request: req, env, params, waitUntil, next }) {
     )
       return json({ ok: true })
     const snapshot = reviewed(state, review[1])
+    if (!await castAvailable(db, snapshot.cast)) {
+      const error = '캐릭터 파일이 없습니다. 구운 결과를 다시 준비하세요.'
+      await commit(db, version, { ...state, job: { ...job, status: '실패', error } })
+      reject(409, error)
+    }
     if (method === 'GET' && !review[2])
       return visitor(snapshot, '/api/admin/reviews/' + job.id + '/asset', true)
     if (method === 'GET' && review[2] === 'asset')

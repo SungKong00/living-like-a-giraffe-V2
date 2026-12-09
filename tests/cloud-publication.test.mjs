@@ -1,5 +1,6 @@
 import { riggedGiraffe, giraffeMotion } from './giraffe-fixture.mjs'
 import { characterListing } from '../cloud/characters.mjs'
+import { castAvailable } from '../cloud/character-delivery.mjs'
 import test from 'node:test'
 import assert from 'node:assert/strict'
 import { createHash } from 'node:crypto'
@@ -140,6 +141,22 @@ function glb(doc) {
   bytes.writeUInt32LE(0x004e4942, 24 + padded)
   return bytes
 }
+
+test('시드로 저장한 32KiB 조각도 검토에 쓸 수 있고 일부가 유실되면 다시 준비한다', async () => {
+  const db = store({})
+  const bytes = glb({ asset: { version: '2.0' }, extras: { padding: 'a'.repeat(100000) } })
+  const name = 'character/seed.glb'
+  const cast = { files: ['seed'] }
+  for (let offset = 0; offset < bytes.length; offset += 32768) {
+    db.prepare('INSERT INTO files VALUES(?,?,?)')
+      .bind(name, offset / 32768, bytes.subarray(offset, offset + 32768).toString('base64'))
+      .run()
+  }
+  assert.equal(await castAvailable(db, cast), true)
+  db.prepare('DELETE FROM files WHERE name=? AND part=1').bind(name).run()
+  assert.equal(await castAvailable(db, cast), false)
+})
+
 test('cloud accepts embedded meshopt buffer and rejects external images and wrong identities', () => {
   const doc = {
     asset: { version: '2.0' },
@@ -450,4 +467,396 @@ test('퇴역한 원격 자료는 이전 배치가 참조할 때만 자료 목록
     restored.motions.map((m) => m.id),
     ['walk', 'riragi'],
   )
+})
+
+test('도우미가 만든 전달 파일만 검토·발행하고 기존 동작 ID와 직전 공개본을 유지한다', async () => {
+  const { buildCharacter } = await import('../server/build-character.mjs')
+  const { publish } = await import('../helper/publish.mjs')
+  const draft = {
+    id: 'edit',
+    model: 'initial',
+    layout: { items: [], spots: [], pages: [], characters: [] },
+  }
+  const db = store({
+    draft,
+    published: { ...draft, id: 'previous', asset: 'original' },
+  })
+  db.prepare('INSERT INTO settings VALUES(?,?)')
+    .bind('catalog/initial', JSON.stringify({ rooms: [], items: [] }))
+    .run()
+  const token = 'a'.repeat(64)
+  db.prepare('INSERT INTO sessions VALUES(?,?)')
+    .bind(createHash('sha256').update(token).digest('hex'), Date.now() + 60000)
+    .run()
+  const origin = 'http://127.0.0.1'
+  const dispatch = (req) =>
+    onRequest({
+      env: { STUDIO: db },
+      params: { path: new URL(req.url).pathname.slice(5).split('/') },
+      request: req,
+    })
+  const admin = (path, method = 'GET', body) =>
+    dispatch(
+      new Request(origin + '/api/admin/' + path, {
+        method,
+        body,
+        headers: {
+          Cookie: 'riragi=' + token,
+          'Content-Type':
+            typeof body === 'string'
+              ? 'application/json'
+              : 'application/octet-stream',
+        },
+      }),
+    )
+  const { id } = await (
+    await admin(
+      'characters/models',
+      'POST',
+      await riggedGiraffe({ wear: true }),
+    )
+  ).json()
+  const queued = (await world(db)).state.characterBuild
+  assert.equal(queued.status, '대기')
+  assert.equal(queued.recipes.length, 2)
+  const visible = (await (await admin('status')).json()).characterBuild
+  assert.deepEqual(visible, { id: queued.id, status: '대기' })
+  const prep = await (await admin('characters/prepare', 'POST', '{}')).json()
+  const originalFetch = globalThis.fetch
+  try {
+    assert.equal(prep.id, queued.id)
+    let inserted = false
+    // Register another file after the first helper has claimed its immutable list.
+    globalThis.fetch = async (url, options) => {
+      const response = await dispatch(new Request(url, options))
+      if (!inserted && String(url).endsWith('/start') && response.ok) {
+        inserted = true
+        const uploaded = await admin('characters/imports', 'POST', await giraffeMotion('Stretch'))
+        assert.equal(uploaded.status, 200)
+        assert.equal((await world(db)).state.characterBuild.id, queued.id)
+      }
+      return response
+    }
+    await publish(prep.ticket, { local: true, onStage: () => {} })
+    const next = (await world(db)).state.characterBuild
+    assert.notEqual(next.id, queued.id)
+    assert.equal(next.recipes.length, 1)
+    const follow = await (await admin('characters/prepare','POST','{}')).json()
+    await publish(follow.ticket, { local: true, onStage: () => {} })
+    const library = await (await admin('characters')).json()
+    const file = 'character/' + library.models[0].display.file + '.glb'
+    db.prepare('UPDATE files SET content=substr(content,1,24) WHERE name=? AND part=0').bind(file).run()
+    const repair = await (await admin('characters/prepare','POST','{}')).json()
+    assert.ok(repair.ticket)
+    assert.equal((await world(db)).state.characterBuild.recipes.length, 1)
+    await publish(repair.ticket, { local: true, onStage: () => {} })
+  } finally {
+    globalThis.fetch = originalFetch
+  }
+  assert.deepEqual(
+    await (await admin('characters/prepare', 'POST', '{}')).json(),
+    { ready: true },
+  )
+  const editor = await (await admin('characters')).json()
+  assert.equal(editor.models[0].file, id)
+  assert.notEqual(editor.models[0].display.file, id)
+  assert.notEqual(editor.motions.find((m) => m.id === id).display.file, id)
+  const current = await world(db)
+  current.state.draft.layout.characters = [
+    { id: 'a', model: id, wear: [], motion: id + '/Idle' },
+  ]
+  await commit(db, current.version, current.state)
+  await admin('reviews', 'POST', JSON.stringify({ revision: 'edit' }))
+  const {
+    state: { job },
+  } = await world(db)
+  const headers = {
+    Authorization: 'Bearer ' + job.token,
+    'X-Publisher-Version': publisherVersion,
+  }
+  const helper = (action, method, body) =>
+    dispatch(
+      new Request(origin + '/api/helper/' + job.id + '/' + action, {
+        method,
+        body,
+        headers,
+      }),
+    )
+  const start = await (await helper('start', 'POST')).json()
+  headers['X-Publisher-Attempt'] = start.attempt
+  assert.equal((await helper('characters/unplanned/source', 'GET')).status, 403)
+  assert.equal(
+    (await helper('blend', 'PUT', Buffer.from('BLENDER-v402' + ' '.repeat(80))))
+      .status,
+    200,
+  )
+  const worldBytes = glb({
+    asset: { version: '2.0' },
+    meshes: [{}],
+    nodes: [],
+    buffers: [{ byteLength: 4 }],
+  })
+  assert.notEqual((await helper('result', 'PUT', worldBytes)).status, 200)
+  for (const { key, recipe } of start.characters) {
+    const route = 'characters/' + key
+    const source = new Uint8Array(
+      await (await helper(route + '/source', 'GET')).arrayBuffer(),
+    )
+    const bytes = await buildCharacter(source, recipe)
+    assert.equal(
+      (await helper(route + '/result', 'PUT', worldBytes)).status,
+      422,
+    )
+    assert.equal((await helper(route + '/result', 'PUT', bytes)).status, 200)
+  }
+  assert.equal((await helper('result', 'PUT', worldBytes)).status, 200)
+  const review = await (await admin('reviews/' + job.id)).json()
+  const cast = review.characters
+  assert.equal(cast.models[id].wearables.length, 0)
+  assert.ok(cast.motionFiles[id])
+  assert.ok(!cast.files.includes(id))
+  assert.equal(
+    (await admin('reviews/' + job.id + '/publish', 'POST')).status,
+    200,
+  )
+  assert.deepEqual((await world(db)).state.published.cast.files, cast.files)
+  await admin('restore', 'POST')
+  assert.equal((await world(db)).state.published.asset, 'original')
+  const updated = await world(db)
+  updated.state.draft = { ...updated.state.draft, id: 'outfit-only' }
+  updated.state.draft.layout.characters[0].wear = ['cape']
+  await commit(db, updated.version, updated.state)
+  assert.equal(
+    (
+      await admin(
+        'reviews',
+        'POST',
+        JSON.stringify({ revision: 'outfit-only' }),
+      )
+    ).status,
+    202,
+  )
+  const fresh = (await world(db)).state.job
+  assert.equal(fresh.reuseAsset, (await world(db)).state.previous.asset)
+  const retryHeaders = {
+    Authorization: 'Bearer ' + fresh.token,
+    'X-Publisher-Version': publisherVersion,
+  }
+  const reuse = (action, method, body) =>
+    dispatch(
+      new Request(origin + '/api/helper/' + fresh.id + '/' + action, {
+        method,
+        body,
+        headers: retryHeaders,
+      }),
+    )
+  const info = await (await reuse('start', 'POST')).json()
+  assert.equal(info.reuseLighting, true)
+  retryHeaders['X-Publisher-Attempt'] = info.attempt
+  assert.equal((await reuse('reuse', 'POST')).status, 409)
+  for (const { key, recipe } of info.characters) {
+    const file = 'characters/' + key
+    const source = new Uint8Array(
+      await (await reuse(file + '/source', 'GET')).arrayBuffer(),
+    )
+    assert.equal(
+      (
+        await reuse(
+          file + '/result',
+          'PUT',
+          await buildCharacter(source, recipe),
+        )
+      ).status,
+      200,
+    )
+  }
+  await reuse('blend', 'PUT', Buffer.from('BLENDER-v402' + ' '.repeat(90)))
+  assert.equal((await reuse('reuse', 'POST')).status, 200)
+  assert.equal((await world(db)).state.job.asset, fresh.reuseAsset)
+  const reviewedFile = (await world(db)).state.job.cast.models[id].file
+  db.prepare('DELETE FROM files WHERE name=?').bind('character/' + reviewedFile + '.glb').run()
+  assert.equal((await admin('reviews/' + fresh.id + '/publish', 'POST')).status, 409)
+  assert.equal((await world(db)).state.job.status, '실패')
+  const rebuilt = await (await admin('reviews', 'POST', JSON.stringify({revision:'outfit-only'}))).json()
+  assert.notEqual(rebuilt.job, fresh.id)
+})
+
+test('Blender 후보와 실제 적용이 같은 안내 표시를 사용하고 직전 초안을 보존한다', async () => {
+  const model = '08010100-0000-4000-8000-000000000001'
+  const spot = {
+    id: 'notice',
+    anchor: 'rooftop',
+    label: '안내',
+    position: [0, 1, 0],
+    size: [1, 1, 1],
+    action: { type: 'url', url: 'https://example.com/' },
+  }
+  const draft = {
+    id: 'edit',
+    model: 'initial',
+    layout: { items: [], pages: [], spots: [spot] },
+  }
+  const published = { ...draft, id: 'live', asset: 'public' }
+  const initial = {
+    draft,
+    published,
+    incoming: { id: model, status: '검토 가능', publication: published.id },
+  }
+  const db = store(initial)
+  const token = 'a'.repeat(64)
+  db.prepare('INSERT INTO sessions VALUES(?,?)')
+    .bind(createHash('sha256').update(token).digest('hex'), Date.now() + 60000)
+    .run()
+  for (const id of ['initial', model])
+    db.prepare('INSERT INTO settings VALUES(?,?)')
+      .bind(
+        'catalog/' + id,
+        JSON.stringify({
+          rooms: [{ id: 'rooftop', label: '옥상' }],
+          items: [],
+          sourceLights: [],
+        }),
+      )
+      .run()
+  const request = (route, body) =>
+    onRequest({
+      env: { STUDIO: db },
+      params: { path: route.split('/') },
+      request: new Request('https://studio.test/api/' + route, {
+        method: 'POST',
+        body: JSON.stringify(body),
+        headers: { Cookie: 'riragi=' + token },
+      }),
+    })
+  const input = { model, revision: draft.id, publication: published.id, spots: [] }
+  const candidate = await request('admin/candidate/' + model, input)
+  assert.equal(candidate.status, 200)
+  const preview = await candidate.json()
+  assert.deepEqual(preview.layout.spots, [])
+  assert.deepEqual((await world(db)).state, initial)
+  const stale = await request('admin/import', { ...input, revision: 'stale' })
+  assert.equal(stale.status, 409)
+  assert.deepEqual((await world(db)).state, initial)
+  const result = await request('admin/import', input)
+  assert.equal(result.status, 200)
+  const applied = await result.json()
+  assert.deepEqual(applied.layout.spots, preview.layout.spots)
+  assert.equal(applied.model, preview.model)
+  const saved = (await world(db)).state
+  assert.deepEqual(saved.published, published)
+  const backup = (await listVersions(db)).find((row) => row.kind === 'import')
+  assert.deepEqual(await readVersion(db, backup.id), draft)
+})
+
+test('Cloudflare 가져오기는 확인 전 삭제를 거절하고 옥상 기린을 복원한다', async () => {
+  const { handoffIds, handoffScene, tableAt, walker, other } = await import('./handoff-giraffe-fixture.mjs')
+  const oldScene = await handoffScene()
+  const newScene = await handoffScene({ table: 0 })
+  const draft = { id: 'edit', model: handoffIds.old, layout: {
+    items: [tableAt(6)], characters: [walker, other], pages: [], spots: [],
+  } }
+  const published = { ...draft, id: 'live', asset: 'public', layout: {
+    ...draft.layout, items: oldScene.catalog.items,
+  } }
+  const initial = { draft, published, incoming: {
+    id: handoffIds.new, status: '검토 가능', publication: published.id,
+  } }
+  const db = store(initial)
+  for (const [id, model] of [[handoffIds.old, oldScene], [handoffIds.new, newScene]]) {
+    await commit(db, (await world(db)).version, initial,
+      { name: 'editor/' + id, bytes: model.bytes },
+      { name: 'catalog/' + id, value: JSON.stringify(model.catalog) })
+  }
+  const token = 'b'.repeat(64)
+  db.prepare('INSERT INTO sessions VALUES(?,?)')
+    .bind(createHash('sha256').update(token).digest('hex'), Date.now() + 60000)
+    .run()
+  const request = (route, body) => onRequest({
+    env: { STUDIO: db }, params: { path: route.split('/') },
+    request: new Request('https://studio.test/api/' + route, {
+      method: 'POST', body: JSON.stringify(body),
+      headers: { Cookie: 'riragi=' + token },
+    }),
+  })
+  const args = { model: handoffIds.new, revision: draft.id, publication: published.id }
+  const check = async (choice) => {
+    const res = await request('admin/candidate/' + handoffIds.new, {
+      ...args, choices: { 'table.position': choice }, inspect: true,
+    })
+    assert.equal(res.status, 200)
+    return res.json()
+  }
+  const web = await check('web')
+  assert.equal(web.impact.removed.length, 0)
+  const blender = await check('file')
+  assert.deepEqual(blender.impact.removed[0].characters.map((c) => c.id), [walker.id])
+  assert.deepEqual((await world(db)).state, initial)
+  for (const inspection of [undefined, web.inspection])
+    assert.equal((await request('admin/import', {
+      ...args, choices: { 'table.position': 'file' }, inspection,
+    })).status, 409)
+  assert.deepEqual((await world(db)).state, initial)
+  const apply = await request('admin/import', {
+    ...args, choices: { 'table.position': 'file' }, inspection: blender.inspection,
+  })
+  assert.equal(apply.status, 200)
+  const state = (await world(db)).state
+  assert.deepEqual(state.draft.layout, blender.layout)
+  assert.deepEqual(state.draft.layout.characters, [other])
+  assert.deepEqual(state.published, published)
+  const saved = (await listVersions(db)).find((v) => v.kind === 'import')
+  const restore = await request('admin/versions/' + saved.id + '/restore', { revision: state.draft.id })
+  assert.equal(restore.status, 200)
+  const restored = (await world(db)).state
+  assert.deepEqual(restored.draft.layout.characters[0], walker)
+  assert.equal(restored.draft.model, draft.model)
+  assert.deepEqual(restored.published, published)
+})
+
+test('large files are written in bounded batches and visible only with the committed world', async () => {
+  const initial = { draft: { id: 'initial' }, published: { id: 'live' } }
+  const db = store(initial)
+  const bytes = Buffer.alloc(9 * 1024 * 1024 + 3, 61)
+  const file = { name: 'character/large.glb', bytes }
+  const underlying = db.batch.bind(db)
+  let stagedBatches = 0
+  db.batch = async (statements) => {
+    const payload = statements.flatMap(s => s.args).reduce((n, a) => n + (typeof a === 'string' ? a.length : 0), 0)
+    assert.ok(payload < 6 * 1024 * 1024)
+    if (statements.some(s => String(s.args[0]).startsWith('upload-stage/'))) {
+      stagedBatches++
+      await assert.rejects(asset(db, file.name), { status: 404 })
+      assert.deepEqual((await world(db)).state, initial)
+    }
+    return underlying(statements)
+  }
+  const next = { ...initial, draft: { id: 'next' } }
+  await commit(db, 0, next, file, { name: 'large-ready', value: 'yes' })
+  assert.ok(stagedBatches > 1)
+  assert.deepEqual((await world(db)).state, next)
+  assert.equal((await asset(db, file.name)).headers.get('Content-Type'), 'model/gltf-binary')
+  assert.deepEqual(Buffer.from(await (await asset(db, file.name)).arrayBuffer()), bytes)
+  assert.equal((await db.prepare("SELECT count(*) AS n FROM files WHERE name GLOB 'upload-stage/*'").first()).n, 0)
+})
+
+test('a revision change between staging batches leaves no partial file or catalog', async () => {
+  const initial = { draft: { id: 'initial' }, published: { id: 'live' } }
+  const db = store(initial)
+  const winner = { ...initial, draft: { id: 'winner' } }
+  const underlying = db.batch.bind(db)
+  let advanced = false
+  db.batch = async (statements) => {
+    const results = await underlying(statements)
+    if (!advanced && statements.some(s => String(s.args[0]).startsWith('upload-stage/'))) {
+      advanced = true
+      await commit(db, 0, winner)
+    }
+    return results
+  }
+  const file = { name: 'character/loser.glb', bytes: Buffer.alloc(9 * 1024 * 1024) }
+  await assert.rejects(commit(db, 0, initial, file, { name: 'loser', value: 'yes' }), { status: 409 })
+  await assert.rejects(asset(db, file.name), { status: 404 })
+  assert.deepEqual((await world(db)).state, winner)
+  assert.equal(await db.prepare("SELECT value FROM settings WHERE name='loser'").first(), undefined)
+  assert.equal((await db.prepare("SELECT count(*) AS n FROM files WHERE name GLOB 'upload-stage/*'").first()).n, 0)
 })

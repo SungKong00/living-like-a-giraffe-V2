@@ -27,6 +27,7 @@ try {
     fs.copyFileSync('world/' + name, path.join(lib, 'world', name))
   for (const name of [
     'render-visitor.mjs',
+    'build-character.mjs',
     'render-editor.mjs',
     'blend-handoff.mjs',
     'blender.mjs',
@@ -34,10 +35,14 @@ try {
     fs.copyFileSync('server/' + name, path.join(lib, 'server', name))
   for (const name of ['publish.mjs', 'bridge.mjs', 'connect.mjs'])
     fs.copyFileSync('helper/' + name, path.join(lib, 'helper', name))
-  fs.copyFileSync(
-    'shared/helper-connection.mjs',
-    path.join(lib, 'shared/helper-connection.mjs'),
-  )
+  for (const name of [
+    'helper-connection.mjs',
+    'character-levels.mjs',
+    'character-import.mjs',
+    'character-delivery.mjs',
+    'character-route.mjs',
+  ])
+    fs.copyFileSync(path.join('shared', name), path.join(lib, 'shared', name))
   const { dependencies } = JSON.parse(fs.readFileSync('package.json'))
   const required = Object.fromEntries(
     Object.entries(dependencies).filter(

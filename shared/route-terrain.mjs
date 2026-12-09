@@ -20,7 +20,7 @@ export const PLANNER = 't1'
 /** Side of a walk map cell, in metres. */
 export const CELL = 0.2
 // Floor heights a route follows within this much (metres).
-const HEIGHT_TOLERANCE = 0.03
+export const HEIGHT_TOLERANCE = 0.03
 // Times a corner that cuts too close is split before it is left as it is.
 const CHAMFERS = 3
 // A rounded corner may come this much closer than the body's radius.
@@ -75,7 +75,7 @@ function mapView(grid, heights, items) {
         for (let r = r0; r <= r1; r++)
           for (let c = c0; c <= c1; c++) {
             const i = r * columns + c
-            if (inside(corners, centre(i))) blocked[i] = 1
+            if (insideFootprint(corners, centre(i))) blocked[i] = 1
           }
       }
       return mapView(grid, heights, blocked)
@@ -155,7 +155,7 @@ function clippedTop(corners, x0, x1, z0, z1) {
 }
 
 // True when point `p` is inside the convex polygon `corners` (either turn).
-function inside(corners, p) {
+export function insideFootprint(corners, p) {
   let sign = 0
   for (let i = 0; i < corners.length; i++) {
     const a = corners[i]
@@ -165,7 +165,7 @@ function inside(corners, p) {
     if (sign && Math.sign(cross) !== sign) return false
     sign = Math.sign(cross)
   }
-  return true
+  return sign !== 0
 }
 
 const NEIGHBOURS = [

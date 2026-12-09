@@ -4,12 +4,17 @@ import path from 'node:path'
 import { timingSafeEqual, createHash, randomBytes } from 'node:crypto'
 import { createServer } from 'node:http'
 import { WorldStore, conflict } from './store.mjs'
+import {
+  handoffCandidate,
+} from './compare-handoff.mjs'
+import { prepareHandoff, requireHandoffInspection } from './prepare-handoff.mjs'
 import { buildDir, root, modelDir, catalog, json, versionFile } from './world-files.mjs'
 import * as views from './world-views.mjs'
 import { cachedLighting } from './baked-lighting.mjs'
 import { Jobs } from './jobs.mjs'
 import { StudioSessions, sessionLifetime } from './studio-sessions.mjs'
-import { characterLibrary } from './characters.mjs'
+import { localCharacterDelivery } from './character-delivery.mjs'
+import { characterLibrary, localCharacterByteLimit } from './characters.mjs'
 // A second server must never race the first writer's atomic state-file swaps.
 if (!fs.existsSync(modelDir('initial')))
   throw Error('npm run prepare:world를 먼저 실행하세요.')
@@ -19,8 +24,7 @@ const { ensureSourceCatalog } = await import('./model-catalog.mjs')
 for (const model of fs.readdirSync(path.join(root, 'models')))
   if (fs.existsSync(path.join(modelDir(model), 'source.blend')))
     await ensureSourceCatalog(model)
-const store = new WorldStore(),
-  jobs = new Jobs(store)
+const store = new WorldStore((cast) => delivery.castAvailable(cast))
 if (
   !fs.existsSync(path.join(buildDir(store.state.published.asset), 'world.glb'))
 )
@@ -77,7 +81,9 @@ const visitorView = (snap, asset) =>
   views.visitorView(snap, catalog(snap.model), asset)
 app.get('/api/world', async (req, res) => {
   const snap = store.state.published
-  const cast = await characters.published(snap.id, snap.layout)
+  const cast = Object.hasOwn(snap, 'cast')
+    ? snap.cast
+    : await characters.published(snap.id, snap.layout)
   res.json({
     ...visitorView(snap, '/api/world/' + snap.asset),
     ...(cast && {
@@ -86,8 +92,8 @@ app.get('/api/world', async (req, res) => {
   })
 })
 // Unpublished previews show the library as it is now.
-async function withCast(view, layout) {
-  const cast = await characters.sheet(layout)
+async function withCast(view, layout, fixed) {
+  const cast = fixed === undefined ? await delivery.publish(layout) : fixed
   return cast
     ? { ...view, characters: { ...cast, base: '/api/admin/characters/files/' } }
     : view
@@ -97,7 +103,16 @@ app.get('/api/world/characters/:file', (req, res) => {
   const name = req.params.file.replace(/\.glb$/, '')
   const { published, previous } = store.state
   const file = characters.file(name)
-  if (!file || !characters.servesPublished([published.id, previous?.id], name))
+  if (
+    !file ||
+    ![published, previous].some(
+      (snap) =>
+        snap &&
+        (Object.hasOwn(snap, 'cast')
+          ? snap.cast?.files.includes(name)
+          : characters.servesPublished([snap.id], name)),
+    )
+  )
     return res.sendStatus(404)
   res
     .set('Cache-Control', 'public, max-age=31536000, immutable')
@@ -151,7 +166,18 @@ const characters = characterLibrary(undefined, {
     return [state.draft.layout, state.published.layout, ...saved]
   },
 })
-const glb = express.raw({ type: 'application/octet-stream', limit: '120mb' })
+const delivery = localCharacterDelivery(
+  path.join(root, 'characters'),
+  characters,
+)
+const jobs = new Jobs(store, (layout, sheet) => delivery.publish(layout, sheet))
+async function editorResult(value) {
+  const result = await value
+  if (result.library)
+    return { ...result, library: await delivery.editor(result.library) }
+  return delivery.editor(result)
+}
+const glb = express.raw({ type: 'application/octet-stream', limit: localCharacterByteLimit })
 const fileName = (req, fallback) =>
   String(req.query.name || fallback).replace(/\.glb$/i, '')
 const glbBody = (req, res) => {
@@ -159,28 +185,37 @@ const glbBody = (req, res) => {
   res.sendStatus(415)
 }
 app.get('/api/admin/characters', async (req, res) =>
-  res.json(await characters.list()),
+  res.json(await editorResult(characters.list())),
 )
+app.post('/api/admin/characters/prepare', async (_req, res) =>
+  res.json(await delivery.checkEditor()),
+)
+app.post('/api/admin/characters/imports', glb, async (req, res) => {
+  if (req.is('application/json'))
+    return res.json(await editorResult(characters.importFolderFile(req.body?.folderFile, req.query.target)))
+  if (glbBody(req, res))
+    res.json(await editorResult(characters.importFile(req.body, fileName(req, '캐릭터'), req.query.target)))
+})
 app.post('/api/admin/characters/models', glb, async (req, res) => {
   if (glbBody(req, res))
-    res.json(await characters.addModel(req.body, fileName(req, '캐릭터 모델')))
+    res.json(await editorResult(characters.addModel(req.body, fileName(req, '캐릭터 모델'))))
 })
 app.post('/api/admin/characters/models/:id/file', glb, async (req, res) => {
   if (glbBody(req, res))
-    res.json(await characters.replaceModel(req.params.id, req.body))
+    res.json(await editorResult(characters.replaceModel(req.params.id, req.body, { wardrobe: req.query.update === 'wardrobe' })))
 })
 app.patch('/api/admin/characters/models/:id', async (req, res) =>
-  res.json(await characters.updateModel(req.params.id, req.body ?? {})),
+  res.json(await editorResult(characters.updateModel(req.params.id, req.body ?? {}))),
 )
 app.delete('/api/admin/characters/models/:id', async (req, res) =>
-  res.json(await characters.removeModel(req.params.id)),
+  res.json(await editorResult(characters.removeModel(req.params.id))),
 )
 app.post('/api/admin/characters/motions', glb, async (req, res) => {
   if (glbBody(req, res))
-    res.json(await characters.addMotion(req.body, fileName(req, '동작')))
+    res.json(await editorResult(characters.addMotion(req.body, fileName(req, '동작'))))
 })
 app.delete('/api/admin/characters/motions/:id', async (req, res) =>
-  res.json(await characters.removeMotion(req.params.id)),
+  res.json(await editorResult(characters.removeMotion(req.params.id))),
 )
 app.get('/api/admin/characters/files/:file', (req, res) => {
   const file = characters.file(req.params.file.replace(/\.glb$/, ''))
@@ -198,8 +233,15 @@ app.get('/api/admin/status', (req, res) => {
   const s = store.state
   res.json({ published: s.published.id, previous: !!s.previous, job: s.job })
 })
-app.post('/api/admin/publish', (req, res) =>
-  res.status(202).json({ job: jobs.publish(req.body.revision) }),
+app.post('/api/admin/publish', async (req, res) =>
+  res
+    .status(202)
+    .json({
+      job: jobs.publish(
+        req.body.revision,
+        await characters.sheet(store.state.draft.layout),
+      ),
+    }),
 )
 // This endpoint can build a private asset, but cannot create or approve a publication.
 app.post('/api/admin/lighting', async (req, res) => {
@@ -213,6 +255,7 @@ app.post('/api/admin/lighting', async (req, res) => {
     await withCast(
       visitorView(snapshot, '/api/admin/lighting/' + snapshot.asset),
       snapshot.layout,
+      snapshot.cast,
     ),
   )
 })
@@ -224,8 +267,15 @@ app.get('/api/admin/lighting/:asset', (req, res) => {
   if (!fs.existsSync(file)) return res.sendStatus(404)
   res.sendFile(file, { dotfiles: 'allow' })
 })
-app.post('/api/admin/reviews', (req, res) =>
-  res.status(202).json({ job: jobs.prepareReview(req.body.revision) }),
+app.post('/api/admin/reviews', async (req, res) =>
+  res
+    .status(202)
+    .json({
+      job: jobs.prepareReview(
+        req.body.revision,
+        await characters.sheet(store.state.draft.layout),
+      ),
+    }),
 )
 app.get('/api/admin/reviews/:id', async (req, res) => {
   const snapshot = store.reviewedSnapshot(req.params.id)
@@ -233,6 +283,7 @@ app.get('/api/admin/reviews/:id', async (req, res) => {
     await withCast(
       visitorView(snapshot, '/api/admin/reviews/' + req.params.id + '/asset'),
       snapshot.layout,
+      snapshot.cast,
     ),
   )
 })
@@ -268,41 +319,37 @@ app.post(
     res.json(await jobs.upload(req.body))
   },
 )
-app.post('/api/admin/import', (req, res) => {
-  const { model, revision, publication, choices, spots } = req.body
+const handoffInput = {
+  catalog,
+  editor: async (id) => fs.promises.readFile(await jobs.studioAsset(id)),
+  library: () => characters.list(),
+}
+app.post('/api/admin/import', async (req, res) => {
+  const { model, choices, inspection } = req.body
+  const { draft, published } = store.state
   const result = jobs.compare(model, choices)
-  if (
-    result.revision !== revision ||
-    result.publication !== publication ||
-    result.conflicts.length
-  )
-    throw conflict('최신 개정에서 충돌을 다시 확인하세요.')
-  const layout = {
-    ...store.state.draft.layout,
-    items: result.items,
-    lights: result.lights,
-    sourceLights: result.sourceLights,
-  }
-  if (spots) layout.spots = spots
-  res.json(editorView(store.edit(revision, model, layout, 'import')))
+  const prepared = await prepareHandoff(draft, result, req.body, handoffInput)
+  requireHandoffInspection(prepared, inspection)
+  if (store.state.published.id !== published.id)
+    throw conflict('공개본이 바뀌었습니다. 가져오기 결과를 다시 확인하세요.')
+  const { candidate } = prepared
+  res.json(editorView(store.edit(candidate.id, candidate.model, candidate.layout, 'import')))
 })
 app.get('/api/admin/compare/:id', (req, res) =>
   res.json(jobs.compare(req.params.id)),
 )
-function showCandidate(req, res) {
+async function showCandidate(req, res) {
   const result = jobs.compare(req.params.id, req.body?.choices)
-  res.json(
-    editorView({
-      id: result.revision,
-      model: result.model,
-      layout: {
-        ...store.state.draft.layout,
-        items: result.items,
-        lights: result.lights,
-        sourceLights: result.sourceLights,
-      },
-    }),
-  )
+  const { draft } = store.state
+  if (req.body?.inspect) {
+    const prepared = await prepareHandoff(draft, result, req.body, handoffInput)
+    return res.json({
+      ...editorView(prepared.candidate),
+      impact: prepared.impact,
+      inspection: prepared.inspection,
+    })
+  }
+  res.json(editorView(handoffCandidate(draft, result, req.body?.spots)))
 }
 app.route('/api/admin/candidate/:id').get(showCandidate).post(showCandidate)
 

@@ -4,7 +4,11 @@ import fs from 'node:fs/promises'
 import path from 'node:path'
 import { createHmac, randomUUID } from 'node:crypto'
 import { setTimeout } from 'node:timers/promises'
-import { bridgeOrigin, studioOrigin } from '../shared/helper-connection.mjs'
+import {
+  bridgeOrigin,
+  publisherVersion,
+  studioOrigin,
+} from '../shared/helper-connection.mjs'
 for (let n = 0; n < 60; n++) {
   try {
     const secret = (
@@ -20,7 +24,11 @@ for (let n = 0; n < 60; n++) {
     const proof = createHmac('sha256', Buffer.from(secret, 'hex'))
       .update(challenge)
       .digest('hex')
-    if ((await r.json()).proof === proof) {
+    const status = await r.json()
+    if (
+      status.proof === proof &&
+      status.publisherVersion === publisherVersion
+    ) {
       process.stdout.write(studioOrigin + '/studio#helper=' + secret)
       process.exit(0)
     }

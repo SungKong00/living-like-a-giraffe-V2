@@ -1,3 +1,4 @@
+import { characterClips } from '../shared/character-route.mjs'
 import { createHash } from 'node:crypto'
 import { WebIO } from '@gltf-transform/core'
 import { ALL_EXTENSIONS } from '@gltf-transform/extensions'
@@ -6,6 +7,7 @@ import {
   modelFacts,
   motionEntry,
 } from '../shared/character-library.mjs'
+import { planEditorBuild } from './character-delivery.mjs'
 import { asset, commit, reject } from './state.mjs'
 
 const io = new WebIO().registerExtensions(ALL_EXTENSIONS)
@@ -25,7 +27,7 @@ export async function characterListing(db, layout) {
   const clips = [
     layout?.defaults?.character ?? layout?.defaults?.giraffe,
     ...characters,
-  ].flatMap((c) => [c?.motion ?? []].flat())
+  ].flatMap(characterClips)
   const motions = new Set(clips.map((clip) => clip.split('/')[0]))
   for (const m of active.models) models.delete(m.id)
   for (const m of active.motions) motions.delete(m.id)
@@ -96,12 +98,13 @@ export async function editCharacters(
   current,
   req,
   route,
-  { body, input, limit },
+  { body, input, limit, secret },
 ) {
   const match =
-    /^admin\/characters\/(models|motions)(?:\/([\w-]+)(\/file)?)?$/.exec(route)
+    /^admin\/characters\/(models|motions|imports)(?:\/([\w-]+)(\/file)?)?$/.exec(route)
   if (!match) reject(404, '캐릭터 자료를 찾을 수 없습니다.')
   const [, kind, id, replace] = match
+  if (kind === 'imports' && (id || req.method !== 'POST')) reject(405, '지원하지 않는 가져오기 요청입니다.')
   const method = req.method
   const upload = method === 'POST' && (!id || (replace && kind === 'models'))
   if (
@@ -130,9 +133,11 @@ export async function editCharacters(
     bundledEntries: () => stored.bundled,
     isBuiltin: (id) => stored.bundled.some((e) => e.model.id === id),
     parse,
+    encode: (doc) => io.writeBinary(doc),
+    load: async (id) => new Uint8Array(await (await asset(db, 'character/' + id + '.glb')).arrayBuffer()),
     store(bytes) {
       const hash = createHash('sha256').update(bytes).digest('hex').slice(0, 16)
-      file = { name: 'character/' + hash + '.glb', bytes }
+      file = { name: 'character/' + hash + '.glb', bytes: Buffer.from(bytes) }
       return hash
     },
     // Save the parsed facts, visible catalog and file in one guarded D1 batch.
@@ -156,7 +161,8 @@ export async function editCharacters(
   ).replace(/\.glb$/i, '')
   let result
   if (upload) {
-    if (replace) result = await catalog.replaceModel(id, bytes)
+    if (kind === 'imports' && !id) result = await catalog.importFile(bytes, name, new URL(req.url).searchParams.get('target'))
+    else if (replace) result = await catalog.replaceModel(id, bytes, { wardrobe: new URL(req.url).searchParams.get('update') === 'wardrobe' })
     else if (kind === 'models') result = await catalog.addModel(bytes, name)
     else result = await catalog.addMotion(bytes, name)
   } else if (method === 'PATCH')
@@ -176,6 +182,11 @@ export async function editCharacters(
       )
       .bind(key, data, current.version)
   })
-  await commit(db, current.version, current.state, file, null, settings)
+  const state = { ...current.state }
+  if (upload) {
+    const plan = await planEditorBuild(db, state.characterBuild, result.library ?? result, secret)
+    if (plan) state.characterBuild = plan
+  }
+  await commit(db, current.version, state, file, null, settings)
   return result
 }

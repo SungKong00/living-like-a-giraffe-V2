@@ -1,6 +1,8 @@
+import { exportHandoff } from '../server/blend-handoff.mjs'
 import fs from 'node:fs/promises'
 import os from 'node:os'
 import path from 'node:path'
+import { buildCharacter } from '../server/build-character.mjs'
 import { blender } from '../server/blender.mjs'
 import { renderEditor } from '../server/render-editor.mjs'
 import { renderVisitor } from '../server/render-visitor.mjs'
@@ -43,12 +45,31 @@ export async function publish(
       )
     return response
   }
-  const { attempt, snapshot, rooms, kind, publication } = await (
-    await request('start', 'POST')
-  ).json()
+  const {
+    attempt,
+    snapshot,
+    rooms,
+    kind,
+    publication,
+    reuseLighting,
+    characters = [],
+  } = await (await request('start', 'POST')).json()
   headers['X-Publisher-Attempt'] = attempt
   const work = await fs.mkdtemp(path.join(os.tmpdir(), 'giraffe-publish-'))
   try {
+    for (const [index, { key, recipe }] of characters.entries()) {
+      onStage('캐릭터 최적화 ' + (index + 1) + ' / ' + characters.length)
+      const path = 'characters/' + key
+      const source = await (
+        await request(path + '/source', 'GET')
+      ).arrayBuffer()
+      const bytes = await buildCharacter(new Uint8Array(source), recipe)
+      await request(path + '/result', 'PUT', bytes)
+    }
+    if (kind === 'characters') {
+      await request('result', 'PUT')
+      return
+    }
     const source = path.join(work, 'source.blend')
     await fs.writeFile(
       source,
@@ -81,6 +102,11 @@ export async function publish(
       console.log(
         '검토 준비 완료. 스튜디오의 Blender 파일 창에서 수정본을 확인하세요.',
       )
+    } else if (reuseLighting) {
+      onStage('기존 조명 사용 · Blender 파일 준비 중')
+      const blend = await exportHandoff(snapshot, source, work)
+      await request('blend', 'PUT', await fs.readFile(blend))
+      await request('reuse', 'POST')
     } else {
       const output = await renderVisitor(
         snapshot,

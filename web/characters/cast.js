@@ -74,6 +74,7 @@ export function characterCast(
   const time = () => (now() - born) / 1000
   // The studio's selected character: it stands at its first point, or walks
   // its route from the start while `playing`.
+  let previewId = null
   let rehearsal = null
   const held = (entry) => rehearsal?.id === entry.id && !rehearsal.playing
   const walking = (entry) => entry.route?.timeline?.duration > 0 && !held(entry)
@@ -103,10 +104,11 @@ export function characterCast(
           route.at.yaw ?? route.base.yaw,
         )
       }
-      // The character the studio rehearses always shows.
-      entry.shown =
-        rehearsal?.id === entry.id ||
-        policy.shows(entry.root.getAbsolutePosition(), entry.reach)
+      // The exclusive stage takes precedence over the world camera and route rehearsal.
+      entry.shown = previewId
+        ? entry.id === previewId
+        : rehearsal?.id === entry.id ||
+          policy.shows(entry.root.getAbsolutePosition(), entry.reach, entry.root.parent)
       // An off-screen motion holds its pose and plays on when it shows.
       if (!entry.group) continue
       if (!entry.shown) entry.group.pause()
@@ -130,17 +132,6 @@ export function characterCast(
   )
 
   // ---- Routes ----
-  // One clip's tracks on this character's nodes, read once per character.
-  function tracks(entry, motion) {
-    if (!entry.tracks.has(motion))
-      entry.tracks.set(
-        motion,
-        assets
-          .clip(motion)
-          .then((source) => source && clipTracks(entry.nodes, source)),
-      )
-    return entry.tracks.get(motion)
-  }
   // `y` is the floor height the route found there, from the character's own.
   function settle(entry, x, y, z, yaw) {
     const { position } = entry.route.base
@@ -164,21 +155,22 @@ export function characterCast(
     if (!route) return
     restChannels(route.channels)
     entry.route = null
+    route.use?.release()
     entry.root.rotationQuaternion = null
   }
-  async function walk(entry, c, m) {
-    const key = JSON.stringify([c.route, c.scale, m?.stride, m?.height])
+  async function walk(entry, c, m, priority) {
+    const names = [...new Set(routeClips(c.route))]
+    const dependency = assets.motionSet(names)
+    const key = JSON.stringify([c.route, c.scale, m?.stride, m?.height, dependency.key])
     const base = { position: c.position, yaw: c.yaw }
     if (entry.route?.key === key) {
+      entry.route.use?.prioritize(priority)
       entry.route.base = base
       entry.route.dirty = true
       return
     }
     // The motion it played where it stood stops.
-    for (const group of entry.groups) group.dispose()
-    entry.groups = []
-    entry.group = null
-    entry.motionKey = null
+    stopMotion(entry)
     const before = entry.route
     const route = (entry.route = {
       key,
@@ -192,11 +184,16 @@ export function characterCast(
       dirty: true,
     })
     if (!entry.file) return
-    const names = [...new Set(routeClips(c.route))]
-    const loaded = await Promise.all(names.map((n) => tracks(entry, n)))
+    route.use = dependency.acquire(priority)
+    before?.use?.release()
+    const loaded = await route.use.ready
     // A newer edit may have replaced this one while the files loaded.
     if (entry.route !== route || cast.get(entry.id) !== entry) return
-    names.forEach((name, i) => loaded[i] && route.clips.set(name, loaded[i]))
+    names.forEach((name, i) => {
+      const clip = loaded[i] && clipTracks(entry.nodes, loaded[i])
+      if (clip) route.clips.set(name, clip)
+    })
+    entry.strides.clear()
     route.channels = blendChannels(route.clips, entry.rest, before?.channels)
     route.dirty = true
     world.wake()
@@ -225,31 +222,30 @@ export function characterCast(
     onRoute?.(entry.id)
   }
 
-  async function play(entry, { motion, order, speed }) {
-    const list = motionList(motion)
-    const key = entry.file ? JSON.stringify([list, order, speed]) : null
-    if (entry.motionKey === key) return
-    entry.motionKey = key
+  function stopMotion(entry) {
     for (const group of entry.groups) group.dispose()
     entry.groups = []
     entry.group = null
-    if (!key || !list.length) return
-    const loaded = await Promise.all(
-      list.map((m) =>
-        assets
-          .clip(m)
-          .then(
-            (source) =>
-              source && clipGroup(scene, entry.id, entry.nodes, source),
-          ),
-      ),
+    entry.motion?.use.release()
+    entry.motion = null
+  }
+
+  async function play(entry, { motion, order, speed }, priority) {
+    const list = motionList(motion)
+    const dependency = assets.motionSet(list)
+    const key = entry.file && list.length ? JSON.stringify([dependency.key, order, speed]) : null
+    if ((entry.motion?.key ?? null) === key) return entry.motion?.use.prioritize(priority)
+    // Acquire the new set before releasing the old one so a queued shared
+    // clip survives a fast selection change.
+    const next = key ? { key, use: dependency.acquire(priority) } : null
+    stopMotion(entry)
+    if (!next) return
+    entry.motion = next
+    const loaded = await next.use.ready
+    if (entry.motion !== next || cast.get(entry.id) !== entry) return
+    const groups = loaded.filter(Boolean).map((source) =>
+      clipGroup(scene, entry.id, entry.nodes, source),
     )
-    const groups = loaded.filter(Boolean)
-    // A newer edit may have replaced this one while the files loaded.
-    if (entry.motionKey !== key || cast.get(entry.id) !== entry) {
-      for (const group of groups) group.dispose()
-      return
-    }
     if (!groups.length) return
     entry.groups = groups
     const phase = motionPhase(entry.id)
@@ -290,9 +286,8 @@ export function characterCast(
         ...body,
         groups: [],
         group: null,
-        motionKey: null,
-        // Route clips read for this character and strides measured from them.
-        tracks: new Map(),
+        motion: null,
+        // Strides belong to the pinned route clips.
         strides: new Map(),
         route: null,
         // How far from its place the character can reach, for the policy.
@@ -305,7 +300,8 @@ export function characterCast(
     },
     /** Stops what the character does and forgets it. */
     remove(entry) {
-      for (const group of entry.groups) group.dispose()
+      stopMotion(entry)
+      leave(entry)
       if (cast.get(entry.id) === entry) cast.delete(entry.id)
     },
     /**
@@ -313,12 +309,16 @@ export function characterCast(
      * else `motion` (see characterMotion). `info` is its model's entry and
      * `height` how tall the character stands in the scene, in metres.
      */
-    perform(entry, c, info, motion, height) {
+    prioritize(entry, priority) {
+      entry.route?.use?.prioritize(priority)
+      entry.motion?.use.prioritize(priority)
+    },
+    perform(entry, c, info, motion, height, priority = 'visible') {
       entry.reach = height
-      if (c.route) walk(entry, c, info)
+      if (c.route) walk(entry, c, info, priority)
       else {
         leave(entry)
-        play(entry, motion)
+        play(entry, motion, priority)
       }
     },
     /**
@@ -330,6 +330,12 @@ export function characterCast(
       if (now() - surveyed >= policy.idleCheck) survey()
       for (const entry of cast.values()) if (posing(entry)) return true
       return false
+    },
+    focusPreview(id) {
+      if (previewId === id) return
+      previewId = id
+      surveyed = -Infinity
+      world.wake()
     },
     rehearse(id, playing = false) {
       const before = rehearsal

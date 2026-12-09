@@ -65,14 +65,18 @@ export function wardrobeThumbnails(owner, fileUrl) {
     if (disposed) return null
     const s = (surface ??= createSurface())
     s.assets.setLibrary({ models: [model], motions: [] })
-    const slot = s.assets.model(model.id)
-    if (slot !== s.slot) {
+    const file = s.assets.info(model.id)?.file
+    if (file !== s.slot?.file) {
+      const next = s.assets.acquireModel(model.id)
+      await next?.ready
+      if (disposed || !next?.container) {
+        next?.release()
+        return null
+      }
       s.container?.removeAllFromScene()
-      s.container = null
-      s.slot = slot
-      await slot?.loading
-      if (disposed || !slot?.container) return null
-      s.container = slot.container
+      s.slot?.release()
+      s.slot = next
+      s.container = next.container
       s.container.addAllToScene()
     }
     if (!s.container) return null
@@ -138,7 +142,12 @@ export function wardrobeThumbnails(owner, fileUrl) {
 
   owner.onDisposeObservable.addOnce(() => {
     disposed = true
-    surface?.scene.dispose()
+    if (surface) {
+      surface.container?.removeAllFromScene()
+      surface.slot?.release()
+      surface.assets.dispose()
+      surface.scene.dispose()
+    }
     cache.clear()
   })
 

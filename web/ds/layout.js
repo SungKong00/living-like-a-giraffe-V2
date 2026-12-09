@@ -484,15 +484,25 @@ export function OrderedList(props) {
   if (o.add) {
     const a = options('OrderedList.add', o.add, {
       label: is.string().required,
-      sections: is.any().required,
+      items: is.func(),
+      choose: is.func(),
       empty: is.string(),
     })
+    invariant(!!a.items !== !!a.choose, 'OrderedList', 'items와 choose 중 하나만 지정합니다.')
     add = full
       ? el(
           'p',
           { class: 'ui-ordered-list__note' },
           '최대 ' + o.limit + '개까지 넣을 수 있습니다.',
         )
+      : a.choose ? Button({
+          label: a.label,
+          icon: 'add',
+          size: 'sm',
+          variant: 'ghost',
+          key: o.key && o.key + '-add',
+          onClick: () => a.choose(value => emit({ type: 'add', value })),
+        })
       : Menu({
           trigger: Button({
             label: a.label,
@@ -505,13 +515,10 @@ export function OrderedList(props) {
           width: 'md',
           placement: 'bottom-start',
           empty: a.empty,
-          sections: () =>
-            [].concat(a.sections()).map((s) => ({
-              heading: s.heading,
-              items: s.items.map((entry) => ({
-                label: entry.label,
-                onSelect: () => emit({ type: 'add', value: entry.value }),
-              })),
+          items: () =>
+            a.items().map((entry) => ({
+              label: entry.label,
+              onSelect: () => emit({ type: 'add', value: entry.value }),
             })),
         }).element
   }

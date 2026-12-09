@@ -1,3 +1,4 @@
+import { wearColorParts, wearColor } from '../../shared/wear-colors.mjs'
 import { CLAY_PROTECT_KIND } from '../clay-protect-loader.js'
 import { giraffeProportions, restPose } from './pose.js'
 import { STAND_IN_HEIGHT } from '../../shared/character-body.mjs'
@@ -26,29 +27,42 @@ export function levelNode(original, levels, level) {
 }
 
 /**
- * What each wearable of a spawned model may change: `painted` maps a mesh
- * to the original material its colour replaces, `fits` lists the morph
+ * What each wearable of a spawned model may change: `painted` groups meshes
+ * sharing the same original material, `fits` lists the morph
  * targets its fit values drive. Reduced levels of a wearable's nodes change
  * with it.
  */
-function wearLooks(nodes, info) {
+function wearLooks(nodesNamed, info) {
   const looks = new Map()
   for (const w of info?.wearables ?? []) {
-    const roots = [
+    const colors = wearColorParts(w)
+    const roots = nodesNamed([
       ...w.nodes,
       ...(info.lods ?? [])
         .filter((lod) => w.nodes.includes(lod.of))
         .map((lod) => lod.node),
-    ]
-      .map((name) => nodes.get(name))
-      .filter(Boolean)
+    ])
     const painted = new Map()
     const fits = []
     for (const root of roots)
       for (const mesh of [root, ...root.getDescendants(false)]) {
         if (!mesh.getTotalVertices?.()) continue
-        if (w.paint?.materials.includes(mesh.material?.name))
-          painted.set(mesh, mesh.material)
+        const part = colors.find((p) =>
+          p.materials.includes(mesh.material?.name),
+        )
+        if (part) {
+          let group = painted.get(mesh.material)
+          if (!group) {
+            group = {
+              part: part.id,
+              original: mesh.material,
+              meshes: new Set(),
+              copy: null,
+            }
+            painted.set(mesh.material, group)
+          }
+          group.meshes.add(mesh)
+        }
         const manager = mesh.morphTargetManager
         for (let i = 0; i < (manager?.numTargets ?? 0); i++) {
           const target = manager.getTarget(i)
@@ -141,6 +155,8 @@ export function characterView(world, { standIn: showStandIn, shadows }) {
     const worn = new Map()
     for (const [id, nodes] of body.wear)
       for (const node of nodes) worn.set(node, body.wearing.includes(id))
+    for (const [node, garments] of body.coveredSkin)
+      worn.set(node, !garments.some((id) => body.wearing.includes(id)))
     for (const [node, on] of worn)
       if (!body.parts.has(node)) node.setEnabled(on)
     for (const [original, levels] of body.parts) {
@@ -155,20 +171,18 @@ export function characterView(world, { standIn: showStandIn, shadows }) {
   // other characters of the model keep the original colour.
   function restyle(body, c) {
     for (const [id, look] of body.looks) {
-      const color = c.colors?.[id]
-      for (const [mesh, original] of look.painted) {
-        let next = original
-        if (color) {
-          next = body.painted.get(original)
-          if (!next) {
-            next = original.clone(original.name + ' · ' + c.id)
-            world.styleMaterial(next)
-            body.painted.set(original, next)
-          }
-          if (next.albedoColor)
-            Color3.FromHexString(color).toLinearSpaceToRef(next.albedoColor)
+      for (const group of look.painted.values()) {
+        const color = wearColor(c.colors?.[id], group.part)
+        if (color && !group.copy) {
+          group.copy = group.original.clone(group.original.name + ' · ' + c.id)
+          world.styleMaterial(group.copy)
         }
-        if (mesh.material !== next) mesh.material = next
+        if (color && color !== group.color && group.copy.albedoColor)
+          Color3.FromHexString(color).toLinearSpaceToRef(group.copy.albedoColor)
+        group.color = color
+        const next = color ? group.copy : group.original
+        for (const mesh of group.meshes)
+          if (mesh.material !== next) mesh.material = next
       }
       const fit = c.fit?.[id] ?? {}
       for (const target of look.fits) target.influence = fit[target.name] ?? 0
@@ -189,6 +203,7 @@ export function characterView(world, { standIn: showStandIn, shadows }) {
       let rest = new Map()
       let looks = new Map()
       const wear = new Map()
+      const coveredSkin = new Map()
       // Parts with reduced levels: original node → Map(level → node).
       const parts = new Map()
       if (container) {
@@ -199,29 +214,51 @@ export function characterView(world, { standIn: showStandIn, shadows }) {
         for (const group of copy.animationGroups) group.dispose()
         skeletons = copy.skeletons
         for (const node of copy.rootNodes) node.parent = root
+        // The glTF loader can keep a transform proxy and place its skinned
+        // draw node under the skeleton. Both retain the authored node name.
+        const byName = new Map()
+        const nodesNamed = (names) => names.flatMap((name) => byName.get(name) ?? [])
         for (const node of root.getDescendants(false)) {
           nodes.set(node.name, node)
+          if (!byName.has(node.name)) byName.set(node.name, [])
+          byName.get(node.name).push(node)
           if (node.getTotalVertices?.()) {
             node.isPickable = true
             node.receiveShadows = true
+            world.includeCharacterMesh?.(node)
             world.styleMaterial(node.material)
             world.hideFromGlass(node)
           }
         }
         rest = restPose(root.getDescendants(false))
         for (const { id, nodes: names } of info?.wearables ?? [])
-          wear.set(id, names.map((name) => nodes.get(name)).filter(Boolean))
-        looks = wearLooks(nodes, info)
+          wear.set(id, nodesNamed(names))
+        for (const garment of info?.wearables ?? [])
+          for (const node of nodesNamed(garment.coveredSkin ?? [])) {
+            if (!coveredSkin.has(node)) coveredSkin.set(node, [])
+            coveredSkin.get(node).push(garment.id)
+          }
+        looks = wearLooks(nodesNamed, info)
         // Reduced levels come cloned with the model; one node per part shows.
+        // The skin loader creates both a transform proxy and a drawable
+        // root. Switch the drawable root, including multi-material children.
+        const drawRoot = (name) => {
+          const candidates = nodesNamed([name])
+          return (
+            candidates.find((n) => n.getTotalVertices?.()) ??
+            candidates.find((n) =>
+              n.getChildMeshes?.(true).some((m) => m.getTotalVertices()),
+            )
+          )
+        }
         for (const lod of info?.lods ?? []) {
-          const original = nodes.get(lod.of)
-          const node = nodes.get(lod.node)
+          const original = drawRoot(lod.of)
+          const node = drawRoot(lod.node)
           if (!original || !node) continue
           if (!parts.has(original)) parts.set(original, new Map())
           parts.get(original).set(lod.level, node)
-          // Nodes a merged level covers show nothing at that level.
           for (const name of lod.covers ?? []) {
-            const covered = nodes.get(name)
+            const covered = drawRoot(name)
             if (!covered) continue
             if (!parts.has(covered)) parts.set(covered, new Map())
             if (!parts.get(covered).has(lod.level))
@@ -263,9 +300,8 @@ export function characterView(world, { standIn: showStandIn, shadows }) {
         head,
         protection,
         wear,
+        coveredSkin,
         looks,
-        // The character's own copies of painted materials: original → copy.
-        painted: new Map(),
         rest,
         parts,
         level: 0,
@@ -288,8 +324,10 @@ export function characterView(world, { standIn: showStandIn, shadows }) {
       shadowed.delete(body.root)
       body.proportions?.dispose()
       body.root.dispose(false, false)
+      if (body.file) world.characterRoomChanged?.()
       for (const skeleton of body.skeletons) skeleton.dispose()
-      for (const copy of body.painted.values()) copy.dispose()
+      for (const look of body.looks.values())
+        for (const group of look.painted.values()) group.copy?.dispose()
     },
     /**
      * Shows character `c` as placed: its wearables, room, place, facing,
@@ -303,7 +341,11 @@ export function characterView(world, { standIn: showStandIn, shadows }) {
       const fit = info
         ? info.height / (body.file ? info.measured : STAND_IN_HEIGHT)
         : 1
-      body.root.parent = rooms.get(c.room) ?? null
+      const room = rooms.get(c.room) ?? null
+      if (body.root.parent !== room) {
+        body.root.parent = room
+        if (body.file) world.characterRoomChanged?.()
+      }
       body.root.position.set(...c.position)
       body.root.rotationQuaternion = null
       body.root.rotation.set(0, (c.yaw * Math.PI) / 180, 0)

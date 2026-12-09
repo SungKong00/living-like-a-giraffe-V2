@@ -104,13 +104,22 @@ export function openHandoff({
   let incoming,
     timer,
     checkNumber = 0
+  let checked = null
+  let inspectionVersion = 0
+  function invalidateInspection() {
+    checked = null
+    inspectionVersion++
+  }
   let candidate = null,
     choices = {},
     replacements = {},
     busy = ''
   const dialog = Dialog({
     title: cloud ? 'Blender 파일' : 'Blender 인계',
-    onClose: () => clearTimeout(timer),
+    onClose: () => {
+      clearTimeout(timer)
+      invalidateInspection()
+    },
     description: cloud
       ? '공개 장면을 Blender에서 수정하고 웹 초안에 반영합니다.'
       : '제작자와 전체 .blend 파일을 주고받고, 바뀐 점을 확인해 초안에 합칩니다.',
@@ -145,6 +154,7 @@ export function openHandoff({
     setTimeout(() => URL.revokeObjectURL(url), 30000)
   }
   async function upload(file) {
+    invalidateInspection()
     await flush()
     if (cloud && file.size > 16 * 1024 * 1024)
       throw Error('16 MiB 이하의 .blend 파일을 선택하세요.')
@@ -192,7 +202,10 @@ export function openHandoff({
     await controls.check(current?.helper, current?.status === '대기')
     if (!dialog.isOpen || number !== checkNumber) return
     incoming = current
-    if (candidate?.model !== incoming?.id) candidate = null
+    if (candidate?.model !== incoming?.id) {
+      candidate = null
+      invalidateInspection()
+    }
     if (!candidate && incoming?.status === '검토 가능') {
       const result = await api('admin/compare/' + incoming.id)
       if (!dialog.isOpen || number !== checkNumber) return
@@ -208,20 +221,50 @@ export function openHandoff({
       )
   }
   async function compare() {
+    invalidateInspection()
     await flush()
     candidate = await api('admin/compare/' + candidate.model)
     choices = {}
+    replacements = {}
   }
-  async function accept() {
-    await flush()
-    if (cloud && candidate.revision !== revision())
-      throw Error(
-        '다른 편집자가 초안을 저장했습니다. 스튜디오를 다시 열어 확인하세요.',
-      )
-    const spots = draft()
+  function selectedSpots() {
+    return draft()
       .spots.filter((s) => replacements[s.id] !== '__delete')
       .map((s) => ({ ...s, anchor: replacements[s.id] || s.anchor }))
-    await api('admin/import', 'POST', { ...candidate, choices, spots })
+  }
+  function inspectionInput() {
+    const { model, revision: expected, publication } = candidate
+    return { model, revision: expected, publication, choices, spots: selectedSpots() }
+  }
+  async function inspect() {
+    const version = inspectionVersion
+    await flush()
+    if (candidate.revision !== revision())
+      throw Error('초안이 바뀌었습니다. 최신 초안과 다시 비교하세요.')
+    const input = inspectionInput()
+    const prepared = await api('admin/candidate/' + input.model, 'POST', { ...input, inspect: true })
+    if (!dialog.isOpen) return null
+    if (inspectionVersion !== version)
+      throw Error('선택이 바뀌었습니다. 기린 배치를 다시 검사하세요.')
+    return prepared
+  }
+  async function accept() {
+    if (!checked) {
+      checked = await inspect()
+      if (!checked) return
+      if (checked.impact.removed.length || checked.impact.stopped.length) return
+    }
+    const result = checked
+    const version = inspectionVersion
+    checked = null
+    await flush()
+    if (!dialog.isOpen) return
+    if (inspectionVersion !== version)
+      throw Error('선택이 바뀌었습니다. 기린 배치를 다시 검사하세요.')
+    await api('admin/import', 'POST', {
+      ...inspectionInput(),
+      inspection: result.inspection,
+    })
     location.reload()
   }
 
@@ -312,6 +355,7 @@ export function openHandoff({
                   },
                 ],
           onChange: (side) => {
+            invalidateInspection()
             choices[c.key] = side
             render()
           },
@@ -331,6 +375,7 @@ export function openHandoff({
               { value: '__delete', label: '이 클릭 영역 삭제' },
             ],
             onChange: (v) => {
+              invalidateInspection()
               replacements[s.id] = v
               render()
             },
@@ -339,11 +384,11 @@ export function openHandoff({
       ),
     ]
     const apply = Button({
-      label: '검토 결과를 초안에 적용',
+      label: checked ? '변경 확인 · 초안에 적용' : '검사하고 초안에 적용',
       variant: 'primary',
       icon: 'check',
       disabled: unresolved > 0 || !!busy,
-      onClick: () => task('초안에 적용하는 중…', accept),
+      onClick: () => task(checked ? '초안에 적용하는 중…' : '기린 배치를 검사하는 중…', accept),
     })
     dialog.setFooter(
       unresolved
@@ -363,8 +408,11 @@ export function openHandoff({
       Button({
         label: '선택한 결과 미리보기',
         icon: 'preview',
-        disabled: !!busy,
-        onClick: () => task('', () => previewCandidate(candidate, choices)),
+        disabled: unresolved > 0 || !!busy,
+        onClick: () => task('기린 배치를 검사하는 중…', async () => {
+          checked = await inspect()
+          if (checked) await previewCandidate(checked)
+        }),
       }),
       apply,
     )
@@ -379,6 +427,25 @@ export function openHandoff({
           : '충돌이 없습니다. 미리 보고 초안에 적용하세요.',
       ),
       ...decisions,
+      checked && (checked.impact.removed.length || checked.impact.stopped.length)
+        ? el(
+            'div',
+            { class: 'handoff-orphan', role: 'status' },
+            el('strong', {}, '적용하면 기린 배치가 바뀝니다.'),
+            ...checked.impact.removed.map((group) =>
+              el('p', {}, group.label + ' · 기린 ' + group.characters.length + '마리 제거')),
+            checked.impact.stopped.length
+              ? el('p', {}, '이동 경로 제거 · ' + checked.impact.stopped.length + '마리 (현재 자리에서 대기)')
+              : null,
+            el('p', {}, '기존 공개본은 그대로입니다. 적용 전 배치는 버전 기록에서 복원할 수 있습니다.'),
+            Button({
+              label: '취소',
+              variant: 'ghost',
+              disabled: !!busy,
+              onClick: () => dialog.close(),
+            }),
+          )
+        : null,
     )
   }
 

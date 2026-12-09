@@ -32,7 +32,9 @@ export function visitorView(snap, model, asset) {
 export function publishedState(state, snapshot) {
   const same =
     state.published.id === snapshot.id &&
-    state.published.asset === snapshot.asset
+    state.published.asset === snapshot.asset &&
+    JSON.stringify(state.published.cast ?? null) ===
+      JSON.stringify(snapshot.cast ?? null)
   return {
     ...state,
     published: snapshot,

@@ -1,3 +1,4 @@
+import { withWearColor } from '../shared/wear-colors.mjs'
 // Pure layout edits shared by the studio UI and node tests. Each function
 // mutates the draft passed by EditHistory.change and never touches the scene.
 
@@ -240,9 +241,9 @@ export function setProportion(layout, id, key, value) {
   if (c) setIn(c, 'proportions', key, value === 1 ? null : value)
 }
 /** The colour of a wearable; null shows the model's own colour. */
-export function setWearColor(layout, id, wear, color) {
+export function setWearColor(layout, id, wear, color, part = 'main') {
   const c = find(layout, 'characters', id)
-  if (c) setIn(c, 'colors', wear, color)
+  if (c) setIn(c, 'colors', wear, withWearColor(c.colors?.[wear], part, color))
 }
 /** One fit value of a wearable; null (or 0) is the model's own cut. */
 export function setWearFit(layout, id, wear, key, value) {
